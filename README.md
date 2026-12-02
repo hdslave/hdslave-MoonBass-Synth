@@ -1,5 +1,7 @@
 # hdslave MoonBass
 
+> **Work in progress.**
+
 **An analog-style kick drum synthesizer (ModBase 09 Mk I/II & MBase 11 style) as a CLAP plug-in for the Akai MPC Sample.**
 
 <table>
