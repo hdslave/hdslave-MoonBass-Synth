@@ -37,6 +37,11 @@ struct Plugin
     // a state is loaded. The engine notices those at the next block.
     std::atomic<float> values[paramCount];
     std::atomic<bool> mainChanged { false }; // the main thread wrote values (a state, a preset, a flush): look at them
+    // A load (setAll) writes its values while this count is odd, and makes it even after them. A block takes the values
+    // only from an even count that did not move while it read them: the whole load or none of it, whatever else set
+    // mainChanged. `loadTaken` (the audio side's) is the count it last took: a newer one settles every glide.
+    std::atomic<uint32_t> loadCount { 0 };
+    uint32_t loadTaken = 0;
     float applied[paramCount] {};
     Engine engine;
     Screen screen;
@@ -394,18 +399,40 @@ bool readAll (const clap_istream* s, void* data, uint64_t size)
     return true;
 }
 
+// Test builds only (load_test, with HDSLAVE_LOAD_HOOK): a host offering this extension is called at each step of a
+// load, and runs a block there, as an audio thread may while the main thread loads. The plug-in bundle has no hook.
+#ifdef HDSLAVE_LOAD_HOOK
+struct LoadHook { void (*point) (const clap_host* host, int step); };
+#define LOAD_POINT(p, step) do { const auto* hook_ = (p).host != nullptr ? static_cast<const LoadHook*> ((p).host->get_extension ((p).host, "hdslave.test.load-point")) : nullptr; \
+                                 if (hook_ != nullptr) hook_->point ((p).host, step); } while (0)
+#else
+#define LOAD_POINT(p, step) do {} while (0)
+#endif
+
 // Every value at once, from the main thread (a state or a preset loaded).
 void setAll (Plugin& p, const float* values)
 {
+    LOAD_POINT (p, 1);
+    const uint32_t count = p.loadCount.load (std::memory_order_relaxed);
+    p.loadCount.store (count + 1, std::memory_order_relaxed); // odd: being written
+    std::atomic_thread_fence (std::memory_order_release);     // ... before any value is
     p.outgoing.store (0, std::memory_order_relaxed);
     p.pressedAt.store (0, std::memory_order_relaxed);
     for (uint32_t i = 0; i < paramCount; ++i)
+    {
+        if (paramTable[i].id == ParamId::volume)
+            LOAD_POINT (p, 2); // part of them written: those before Volume
         p.values[i].store (values[i], std::memory_order_relaxed);
+    }
+    LOAD_POINT (p, 3);
+    p.loadCount.store (count + 2, std::memory_order_release); // even: whole, and settled by the block that takes it
+    LOAD_POINT (p, 4);
     p.mainChanged.store (true, std::memory_order_release);
     if (! p.active) // not processing: the engine takes them now; otherwise at the next block
         for (uint32_t i = 0; i < paramCount; ++i)
             p.applied[i] = values[i], p.engine.set (paramTable[i].id, values[i]);
     requestPaint (p);
+    LOAD_POINT (p, 5);
 }
 
 bool stateSave (const clap_plugin* plugin, const clap_ostream* stream)
@@ -570,14 +597,27 @@ clap_process_status pluginProcess (const clap_plugin* plugin, const clap_process
     float* left = process->audio_outputs[0].data32[0];
     float* right = process->audio_outputs[0].channel_count > 1 ? process->audio_outputs[0].data32[1] : nullptr;
 
-    // Values the main thread changed (a state loaded while playing): looked through only when it wrote some.
+    // Values the main thread changed (a state loaded while playing): looked through only when it wrote some. They are
+    // taken only if no load was writing while this block read them; otherwise none are, and a later block takes them
+    // all. A load among them settles every glide now, sounding or not: the loaded sound from this block.
     if (p.mainChanged.exchange (false, std::memory_order_acquire))
+    {
+        const uint32_t count = p.loadCount.load (std::memory_order_acquire);
+        float now[paramCount];
         for (uint32_t i = 0; i < paramCount; ++i)
+            now[i] = p.values[i].load (std::memory_order_relaxed);
+        std::atomic_thread_fence (std::memory_order_acquire);
+        if ((count & 1u) != 0 || p.loadCount.load (std::memory_order_relaxed) != count)
+            p.mainChanged.store (true, std::memory_order_relaxed); // a load is being written: none of it yet
+        else
         {
-            const float v = p.values[i].load (std::memory_order_relaxed);
-            if (v != p.applied[i] && paramTable[i].kind != Kind::button)
-                p.applied[i] = v, p.engine.set (paramTable[i].id, v);
+            for (uint32_t i = 0; i < paramCount; ++i)
+                if (now[i] != p.applied[i] && paramTable[i].kind != Kind::button)
+                    p.applied[i] = now[i], p.engine.set (paramTable[i].id, now[i]);
+            if (count != p.loadTaken)
+                p.loadTaken = count, p.engine.settle();
         }
+    }
 
     sendPageValues (p, process->out_events);
     if (p.refusedReports & buttonRows) // rare: kept releases first, at frame 0, before the block's own events

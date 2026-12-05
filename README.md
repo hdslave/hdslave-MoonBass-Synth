@@ -38,7 +38,8 @@ and settles when that count is newer than the last it took. So a page edit or a 
 cannot let a block take the loaded values without their settle either. A test build with a hook runs a block at each
 step of a load (one partway through its values), with and without a value waiting, and finds the same output, to the
 bit, as when that block runs before the load or after it (with a value waiting, possibly before that value too). The
-fingerprints are unchanged; MoonBass has still not been run on the MPC.
+fingerprints are unchanged; MoonBass has still not been run on the MPC. The desktop build (`mac-clap/`, its 0.1.10)
+has the same fix, and settles a load as this build has since 0.1.4: until then a load there never settled.
 
 In 0.2.1, a value the host refuses is kept. hdslaveOS and Melodee take every event a plug-in sends and never flush
 its parameters, so nothing changes on the MPC; other CLAP hosts may refuse an event when their queue is full, and may

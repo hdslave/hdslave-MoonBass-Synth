@@ -7,6 +7,18 @@ Separate desktop CLAP build of **hdslave MoonBass** for **FL Studio** (2024+) an
 - **Multi-Screen MPC Dashboard:** displays all of hdslave MoonBass's native MPC screens simultaneously on one resizable Retina/HiDPI panel (with the hardware `K1`–`K3` footer panels removed) and direct mouse, trackpad, and touch control over every parameter, plot, sequencer, and pad.
 - **Standalone from the MPC Sample build:** this directory is completely separate from the MPC Sample build in the repository root (`../src`, `../build.sh`). GitHub releases remain MPC Sample-only for now while the desktop builds are being finalized.
 
+Version 0.1.10 has the MPC build's load fixes (its 0.1.4 and 0.2.2). A state or preset loaded while MoonBass plays
+settles every glide at the next block: loading Volume 0 over a ringing kick is silence from that block, not a ~1 ms
+ease down. And a block that runs while a load is being written takes the whole load, settled, or none of it, even with
+a panel edit or a flush still waiting when the load starts. `load_test` builds the plug-in with a hook at each step of
+a load, runs a block there, and finds the same output, to the bit, as with that block before the load or after it; it
+fails on 0.1.9, where a load never settled and a block partway through one could take part of it. It is not built
+with MSVC.
+
+0.1.10 also drops a panel edit still waiting to go to the plug-in when a state or preset loads, instead of applying
+it over the load and telling the host, and a drag held across a load stops there instead of writing back the value it
+began on. `host_test` checks both for every kind of load.
+
 Version 0.1.9 has the MPC build's fix for values a host refuses. A desktop host may refuse an event when its queue is
 full, and may flush a plug-in that is not active. Play's own release, refused, now goes first in the next block or
 flush, before that call's own events, so the host hears it before another press there (always 0, so a retry never

@@ -345,6 +345,18 @@ public:
             trigger (1.0f, 0.0f, -1); // the panel's Play: full velocity, the pitch as set
     }
 
+    // A state or preset was loaded: every glide is where it is going, from the next frame (a fresh instance
+    // has no glide in flight). Only the load does this; a knob turned while a kick rings still eases.
+    void settle()
+    {
+        if (dirty)
+            retarget();
+        for (int k = 0; k < smoothed; ++k)
+            smooth[k] = target[k];
+        moving = false;
+        updateEq();
+    }
+
     // All sound off (MIDI CC 120, or a choke): the kick stops on this frame (a hit after it on the frame plays).
     void silence()
     {
