@@ -88,20 +88,47 @@ struct Events
     void sort() { std::stable_sort (list.begin(), list.end(), [] (const Any& a, const Any& b) { return a.header.time < b.header.time; }); }
 };
 
-// What the plug-in sends back: parameter values it changed itself (Play returning to 0, a MIDI controller).
+// What the plug-in sends back: parameter values it changed itself (Play returning to 0, a MIDI controller). A host
+// whose queue is full refuses them: `refused` names the parameter whose events it refuses (or `refuseAll`).
 struct OutEvents
 {
     std::vector<std::pair<clap_id, double>> values;
-    std::vector<uint32_t> times;
+    std::vector<uint32_t> times, flags;
+    clap_id refused = CLAP_INVALID_ID;
+    bool refuseAll = false;
     clap_output_events out { this, [] (const clap_output_events* o, const clap_event_header* h) {
+        auto* self = static_cast<OutEvents*> (o->ctx);
         if (h->space_id == CLAP_CORE_EVENT_SPACE_ID && h->type == CLAP_EVENT_PARAM_VALUE)
         {
             const auto* v = reinterpret_cast<const clap_event_param_value*> (h);
-            static_cast<OutEvents*> (o->ctx)->values.push_back ({ v->param_id, v->value });
-            static_cast<OutEvents*> (o->ctx)->times.push_back (h->time);
+            if (self->refuseAll || v->param_id == self->refused)
+                return false;
+            self->values.push_back ({ v->param_id, v->value });
+            self->times.push_back (h->time);
+            self->flags.push_back (h->flags);
         }
         return true;
     } };
+    size_t count (clap_id id, double value) const { return (size_t) std::count (values.begin(), values.end(), std::pair<clap_id, double> { id, value }); }
+    size_t countOf (clap_id id) const
+    {
+        return (size_t) std::count_if (values.begin(), values.end(), [id] (const auto& v) { return v.first == id; });
+    }
+    double lastOf (clap_id id) const
+    {
+        for (size_t i = values.size(); i-- > 0;)
+            if (values[i].first == id) return values[i].second;
+        return std::nan ("");
+    }
+    // Every report of `id` recordable (no flags) and at frame `time` (a kept release goes first in its block or flush,
+    // at 0; a kept value after the call's own events, at a block's last frame or a flush's 0; a page edit at 0).
+    bool plainAt (clap_id id, uint32_t time) const
+    {
+        for (size_t i = 0; i < values.size(); ++i)
+            if (values[i].first == id && (flags[i] != 0 || times[i] != time))
+                return false;
+        return true;
+    }
 };
 
 // The transport a block hears: Melodee's way, the place at the block's start counted on by its frames.
@@ -2132,6 +2159,259 @@ void testHostOddities()
         CHECK (peak (x, 0, x.size()) > 0.1f);
     }
 }
+
+// 0.2.1: reports the host refuses. hdslaveOS and Melodee take every event and never flush a plug-in's parameters, but
+// a desktop host's queue can be full, and a host may flush a plug-in that is not active. A refused report is kept,
+// recordable as it was: a release goes first in the next block or flush (at frame 0), a value after the call's own
+// events (the value then, at a block's last frame), and the plug-in asks to be run again (not active: flushed).
+void goInactive (Instance& a)
+{
+    a.plugin->stop_processing (a.plugin);
+    a.plugin->deactivate (a.plugin);
+}
+void goActive (Instance& a)
+{
+    CHECK (a.plugin->activate (a.plugin, a.rate, 1, 4096));
+    CHECK (a.plugin->start_processing (a.plugin));
+}
+
+// Play's own release, refused in a block and in the blocks after it: sent once, first, at the first block or flush
+// with room (inactive by then, too), and the retries never press Play again: the sound is the same as when the
+// release was taken at once.
+void testReleaseRetry()
+{
+    enum class Retry { block, flush, inactiveFlush };
+    for (auto retry : { Retry::block, Retry::flush, Retry::inactiveFlush })
+    {
+        std::vector<float> heard[2];
+        for (bool refuse : { false, true })
+        {
+            Instance a;
+            a.setup (clean());
+            const auto play = a.id ("Play");
+            OutEvents out;
+            out.refused = refuse ? play : CLAP_INVALID_ID;
+            std::vector<float> l, r, rest;
+            const int before = processRequests;
+            a.render (2400, 128, l, r, stopped, [&] (uint64_t at, uint32_t, Events& e) { if (at == 0) e.param (5, play, 1.0); }, &out);
+            CHECK (out.values.size() == (refuse ? 0u : 1u));
+            if (refuse)
+                CHECK (processRequests > before);
+            out.refused = CLAP_INVALID_ID;
+            Events none;
+            if (retry == Retry::inactiveFlush) goInactive (a);
+            if (retry != Retry::block) a.params->flush (a.plugin, &none.in, &out.out);
+            if (retry == Retry::inactiveFlush) goActive (a);
+            a.render (9600, 128, rest, r, stopped, {}, &out);
+            CHECK (out.values.size() == 1 && out.count (play, 0.0) == 1);
+            if (refuse)
+                CHECK (out.plainAt (play, 0));
+            CHECK (a.value ("Play") == 0.0);
+            l.insert (l.end(), rest.begin(), rest.end());
+            heard[refuse] = l;
+        }
+        CHECK (peak (heard[0], 0, heard[0].size()) > 0.1f);
+        CHECK (same (heard[0], heard[1]));
+    }
+}
+
+// An inactive flush with no output queue keeps a waiting report and asks for no flush from inside it (a host that
+// answered with another such flush would loop): the next flush with a queue sends it.
+void testNullFlushNoLoop()
+{
+    Instance a;
+    const auto play = a.id ("Play");
+    OutEvents out;
+    out.refused = play;
+    std::vector<float> l, r;
+    a.render (128, 128, l, r, stopped, [&] (uint64_t, uint32_t, Events& e) { e.param (0, play, 1.0); }, &out);
+    goInactive (a);
+    const int before = flushes;
+    Events none, press;
+    press.param (0, play, 1.0);
+    a.params->flush (a.plugin, &none.in, nullptr);
+    a.params->flush (a.plugin, &press.in, nullptr); // another press, with nowhere to report its release
+    CHECK (flushes == before);
+    out.refused = CLAP_INVALID_ID;
+    a.params->flush (a.plugin, &none.in, &out.out);
+    CHECK (out.values.size() == 1 && out.count (play, 0.0) == 1 && out.plainAt (play, 0));
+    goActive (a);
+}
+
+// Play pressed through a flush does nothing (the engine runs in process only, active or not) but reports itself
+// released, as it does in a block, so a host's copy never stays pressed. Refused, the release waits for the next call,
+// which the plug-in asks for. A value under 0.5 is no press and reports nothing.
+void testFlushRelease()
+{
+    for (bool active : { false, true })
+        for (bool refuse : { false, true })
+        {
+            Instance a;
+            a.setup (clean());
+            const auto play = a.id ("Play");
+            if (! active) goInactive (a);
+            OutEvents out;
+            out.refused = refuse ? play : CLAP_INVALID_ID;
+            Events press, none, soft;
+            press.param (0, play, 1.0);
+            soft.param (0, play, 0.4);
+            const int processBefore = processRequests, flushesBefore = flushes;
+            a.params->flush (a.plugin, &press.in, &out.out);
+            if (refuse)
+            {
+                CHECK (out.values.empty());
+                CHECK (active ? processRequests > processBefore : flushes > flushesBefore);
+                out.refused = CLAP_INVALID_ID;
+                a.params->flush (a.plugin, &none.in, &out.out);
+            }
+            CHECK (out.values.size() == 1 && out.count (play, 0.0) == 1 && out.plainAt (play, 0));
+            CHECK (a.value ("Play") == 0.0);
+            a.params->flush (a.plugin, &soft.in, &out.out);
+            CHECK (out.values.size() == 1);
+            if (! active) goActive (a);
+            std::vector<float> l, r;
+            a.render (4800, 128, l, r, stopped, {}, &out);
+            CHECK (peak (l, 0, l.size()) == 0.0f); // the press did not act, then or later
+            CHECK (out.values.size() == 1);
+        }
+}
+
+// A value a MIDI controller set, refused: kept and sent at the next block, the latest value once, recordable as it
+// was; refused again, asked for again.
+void testControllerRetry()
+{
+    Instance a;
+    const auto tune = a.id ("Tune");
+    OutEvents out;
+    out.refused = tune;
+    std::vector<float> l, r;
+    int before = processRequests;
+    a.render (128, 128, l, r, stopped, [&] (uint64_t, uint32_t, Events& e) { e.midi (3, 0xb0, 100, 64); e.midi (9, 0xb0, 100, 127); }, &out);
+    CHECK (processRequests > before && out.values.empty() && a.value ("Tune") == 1.0);
+    before = processRequests;
+    a.render (128, 128, l, r, stopped, {}, &out); // still full
+    CHECK (processRequests > before && out.values.empty());
+    out.refused = CLAP_INVALID_ID;
+    a.render (128 * 4, 128, l, r, stopped, {}, &out);
+    CHECK (out.values.size() == 1 && out.count (tune, 1.0) == 1 && out.plainAt (tune, 127));
+}
+
+// A value the page set, refused: the plug-in asks to be run again (not active, flushed), and the next call sends it.
+// Not active, a flush with no queue keeps it and asks for nothing.
+void testScreenReportRetry()
+{
+    for (bool active : { true, false })
+    {
+        Instance a;
+        const auto* page = static_cast<const melodee_screen_t*> (a.plugin->get_extension (a.plugin, MELODEE_SCREEN_CLAP));
+        CHECK (page != nullptr);
+        if (! page) return;
+        const auto tune = a.id ("Tune");
+        const double before = a.value ("Tune");
+        if (! active) goInactive (a);
+        const melodee_screen_input_t wheel { MELODEE_SCREEN_WHEEL, 3, 0 };
+        CHECK (page->input (a.plugin, &wheel));
+        const double dialled = a.value ("Tune");
+        CHECK (dialled != before);
+        OutEvents out;
+        out.refused = tune;
+        std::vector<float> l, r;
+        Events none;
+        const int processBefore = processRequests, flushesBefore = flushes;
+        if (active)
+            a.render (128, 128, l, r, stopped, {}, &out);
+        else
+        {
+            a.params->flush (a.plugin, &none.in, nullptr);
+            CHECK (flushes == flushesBefore);
+            a.params->flush (a.plugin, &none.in, &out.out);
+        }
+        CHECK (out.values.empty());
+        CHECK (active ? processRequests > processBefore : flushes > flushesBefore);
+        out.refused = CLAP_INVALID_ID;
+        if (active)
+            a.render (128, 128, l, r, stopped, {}, &out);
+        else
+            a.params->flush (a.plugin, &none.in, &out.out);
+        CHECK (out.values.size() == 1 && out.count (tune, dialled) == 1 && out.plainAt (tune, 0));
+        if (! active) goActive (a);
+    }
+}
+
+// A refused report never lands after the host's own newer value. A controller sets Tune and the queue refuses its
+// report; in the next call (a block, or a flush) the host sets Tune itself at frame 0, with room in the queue. The
+// last Tune the host hears is MoonBass's own.
+void testRetryAfterHostValue()
+{
+    for (bool viaFlush : { false, true })
+    {
+        Instance a;
+        const auto tune = a.id ("Tune");
+        OutEvents out;
+        out.refused = tune;
+        std::vector<float> l, r;
+        a.render (128, 128, l, r, stopped, [&] (uint64_t, uint32_t, Events& e) { e.midi (3, 0xb0, 100, 38); }, &out);
+        CHECK (out.values.empty() && a.value ("Tune") == 38.0f / 127.0f);
+        out.refused = CLAP_INVALID_ID;
+        Events host;
+        host.param (0, tune, 1.0);
+        if (viaFlush)
+            a.params->flush (a.plugin, &host.in, &out.out);
+        else
+            a.render (128, 128, l, r, stopped, [&] (uint64_t, uint32_t, Events& e) { e.param (0, tune, 1.0); }, &out);
+        a.render (128 * 4, 128, l, r, stopped, {}, &out);
+        CHECK (a.value ("Tune") == 1.0);
+        const double heard = out.countOf (tune) ? out.lastOf (tune) : 1.0; // told nothing: the host's own value
+        CHECK (heard == a.value ("Tune"));
+    }
+}
+
+// A state or preset loaded while Play's refused release waits does not lose it: the next block sends it.
+void testLoadKeepsRelease()
+{
+    for (bool preset : { false, true })
+    {
+        Instance a;
+        const auto play = a.id ("Play");
+        const auto state = saveState (a);
+        OutEvents out;
+        out.refused = play;
+        std::vector<float> l, r;
+        a.render (128, 128, l, r, stopped, [&] (uint64_t, uint32_t, Events& e) { e.param (0, play, 1.0); }, &out);
+        CHECK (out.values.empty());
+        CHECK (preset ? a.loadPreset ("default") : loadState (a, state));
+        out.refused = CLAP_INVALID_ID;
+        a.render (128, 128, l, r, stopped, {}, &out);
+        CHECK (out.values.size() == 1 && out.count (play, 0.0) == 1);
+    }
+}
+
+// A kept release goes first in the next call, before the call's own events. Play's release is refused in one block,
+// and again at the next block's start; then, with room, the host presses Play at frame 3 of a block. For Play the host
+// hears 0 at frame 0 and 0 at frame 3, nothing else, so its copy goes back to 0 between the two presses (recorded
+// automation shows two presses, and a host that replays the changes plays two).
+void testReleaseBeforeNextPress()
+{
+    Instance a;
+    a.setup (clean());
+    const auto play = a.id ("Play");
+    OutEvents out;
+    out.refused = play;
+    std::vector<float> l, r;
+    a.render (256, 128, l, r, stopped, [&] (uint64_t at, uint32_t, Events& e) { if (at == 0) e.param (5, play, 1.0); }, &out);
+    CHECK (out.values.empty());
+    out.refused = CLAP_INVALID_ID;
+    a.render (128, 128, l, r, stopped, [&] (uint64_t, uint32_t, Events& e) { e.param (3, play, 1.0); }, &out);
+    std::vector<uint32_t> heard;
+    for (size_t i = 0; i < out.values.size(); ++i)
+        if (out.values[i].first == play)
+        {
+            CHECK (out.values[i].second == 0.0 && out.flags[i] == 0);
+            heard.push_back (out.times[i]);
+        }
+    CHECK ((heard == std::vector<uint32_t> { 0, 3 }));
+    CHECK (std::is_sorted (out.times.begin(), out.times.end()));
+}
 } // namespace
 
 int main (int argc, char** argv)
@@ -2180,6 +2460,14 @@ int main (int argc, char** argv)
     testLoadSettlesWhileRinging();
     testGuards();
     testHostOddities();
+    testReleaseRetry();
+    testNullFlushNoLoop();
+    testFlushRelease();
+    testControllerRetry();
+    testScreenReportRetry();
+    testRetryAfterHostValue();
+    testLoadKeepsRelease();
+    testReleaseBeforeNextPress();
     entry->deinit();
     std::printf ("%d checks, %d failed\n", checks, failures);
     return failures == 0 ? 0 : 1;

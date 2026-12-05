@@ -60,7 +60,7 @@ struct Plugin
     Screen screen;
     const melodee_screen_host_t* hostScreen = nullptr;
     const clap_host_params* hostParams = nullptr;
-    std::atomic<uint64_t> outgoing { 0 };
+    std::atomic<uint64_t> outgoing { 0 }; // the rows the page edited, a bit a row: the host is still to be told
     // Press age is counted in audio frames, never wall time: framesDone is the frames processed so far (the
     // audio thread writes it, the screen thread reads it to stamp a press), so a host asleep between the
     // press and its next block ages the press not at all.
@@ -70,6 +70,10 @@ struct Plugin
     std::atomic<uint32_t> hits { 0 };
     std::atomic<float> hitStrength { 1.0f }; // the newest hit's strength (Engine::lastHitStrength), stored before `hits`
     bool valuesMoved = false; // coalesce host automation and MIDI into one repaint per block
+    // Values the plug-in set itself (Play's release, a MIDI controller's) that the host refused, a bit a row: a
+    // release told again first in the next block or flush, a value after the call's own events. Only process and
+    // flush touch it (never a load).
+    uint64_t refusedReports = 0;
     bool active = false;
 };
 
@@ -131,7 +135,8 @@ bool paramsFromText (const clap_plugin*, clap_id id, const char* text, double* v
     return true;
 }
 
-// A value the plug-in set itself (a button returning to 0, a MIDI controller), told to the host.
+// A value the plug-in set itself (a button returning to 0, a MIDI controller, a page edit), told to the host as a
+// recordable parameter event.
 bool tellHost (const clap_output_events* out, uint32_t time, clap_id id, double value)
 {
     if (out == nullptr)
@@ -144,19 +149,81 @@ bool tellHost (const clap_output_events* out, uint32_t time, clap_id id, double 
     return out->try_push (out, &back.header);
 }
 
-// Page edits are recordable parameter events. Retry a full output queue on its next flush/block.
+// A report the host refused waits for its next block or flush: ask for one, since a host may not run a sleeping
+// instrument. Active, a block; not active, a flush. (hdslaveOS and Melodee take every event: this is for other hosts.)
+void askToReport (const Plugin& p)
+{
+    if (p.active)
+    {
+        if (p.host->request_process) p.host->request_process (p.host);
+    }
+    else if (p.hostParams && p.hostParams->request_flush)
+        p.hostParams->request_flush (p.host);
+}
+
+// The rows of the momentary buttons (Play): a kept report of one is its release.
+constexpr uint64_t buttonRows = []
+{
+    static_assert (paramCount <= 64);
+    uint64_t rows = 0;
+    for (uint32_t i = 0; i < paramCount; ++i)
+        if (paramTable[i].kind == Kind::button) rows |= uint64_t (1) << i;
+    return rows;
+}();
+
+// A value the plug-in set itself, told to the host at `time`. Refused (a full queue, or none), its row waits in
+// `refusedReports`: a button's release for the start of the next call, a value for the end of this one.
+void report (Plugin& p, const clap_output_events* out, uint32_t time, int row, double value)
+{
+    if (! tellHost (out, time, paramTable[row].id, value))
+        p.refusedReports |= uint64_t (1) << row;
+}
+
+// The refused reports among `rows`, told again at `time`. A button's release (0, so a retry never presses again) goes
+// first in a call, before the call's own events, so the host hears it before a press there, which gets its own
+// release. A value goes after the call's own events (`time` a block's last frame, a flush's 0), the value as it is
+// then, so a newer value the host sent in the call is the last it hears. Refused again, they wait.
+[[gnu::cold, gnu::noinline]] void resendReports (Plugin& p, const clap_output_events* out, uint32_t time, uint64_t rows)
+{
+    rows &= p.refusedReports;
+    while (rows)
+    {
+        const int row = __builtin_ctzll (rows);
+        rows &= rows - 1;
+        const double value = paramTable[row].kind == Kind::button ? 0.0 : p.values[row].load (std::memory_order_relaxed);
+        if (tellHost (out, time, paramTable[row].id, value))
+            p.refusedReports &= ~(uint64_t (1) << row);
+    }
+}
+
+// The end of a call: the kept values, then, if any report still waits, a request for another call. A flush with no
+// output queue while not active asks for nothing, as a host that answered with another such flush would loop; the
+// next flush with a queue, or the next block, sends them.
+[[gnu::cold, gnu::noinline]] void finishReports (Plugin& p, const clap_output_events* out, uint32_t time)
+{
+    resendReports (p, out, time, ~buttonRows);
+    if (p.refusedReports && (out || p.active)) askToReport (p);
+}
+
+// Page edits are recordable parameter events, sent at the start of a block or flush. A full output queue keeps them
+// for the next one, which the plug-in asks for.
 void sendPageValues (Plugin& p, const clap_output_events* out)
 {
     static_assert (paramCount <= 64);
     if (!out || !p.outgoing.load (std::memory_order_relaxed)) return;
     uint64_t rows = p.outgoing.exchange (0, std::memory_order_acquire);
+    bool refused = false;
     while (rows)
     {
         const int row = __builtin_ctzll (rows);
         rows &= rows - 1;
         if (!tellHost (out, 0, paramTable[row].id, p.values[row].load (std::memory_order_relaxed)))
+        {
             p.outgoing.fetch_or (uint64_t (1) << row, std::memory_order_release);
+            refused = true;
+        }
     }
+    if (refused) askToReport (p);
 }
 
 // The hardware's MIDI controller map (the ModBase 09's; the MBase 11 shares 100-117): a controller sets its parameter,
@@ -207,7 +274,7 @@ void controller (Plugin& p, uint32_t time, int number, int value, const clap_out
     p.values[index].store (clamped, std::memory_order_relaxed);
     p.applied[index] = clamped;
     p.engine.set (id, clamped);
-    tellHost (out, std::min (time, lastFrame), id, clamped);
+    report (p, out, std::min (time, lastFrame), index, clamped);
 }
 
 // One event: parameter values go to the engine at once; notes trigger it.
@@ -231,7 +298,7 @@ void handle (Plugin& p, const clap_event_header* e, const clap_output_events* ou
                 if (value >= 0.5f)
                 {
                     p.engine.press (info.id);
-                    tellHost (out, std::min (e->time, lastFrame), info.id, 0.0);
+                    report (p, out, std::min (e->time, lastFrame), index, 0.0);
                 }
                 p.values[index].store (0.0f, std::memory_order_relaxed);
                 p.applied[index] = 0.0f;
@@ -275,18 +342,27 @@ void paramsFlush (const clap_plugin* plugin, const clap_input_events* in, const 
 {
     auto& p = of (plugin);
     sendPageValues (p, out);
+    if (p.refusedReports & buttonRows) // kept releases first, before the flush's own events
+        resendReports (p, out, 0, buttonRows);
     bool changed = false;
     const uint32_t count = in ? in->size (in) : 0;
     for (uint32_t i = 0; i < count; ++i)
     {
         const auto* e = in->get (in, i);
-        // Outside process the engine is not running: only values are kept (buttons do nothing). Not active, the
-        // engine takes them now, as setAll() does; active, at the next block.
+        // Outside process the engine is not running: only values are kept (a button's press does nothing). Not
+        // active, the engine takes them now, as setAll() does; active, at the next block.
         if (e->space_id == CLAP_CORE_EVENT_SPACE_ID && e->type == CLAP_EVENT_PARAM_VALUE)
         {
             const auto* v = reinterpret_cast<const clap_event_param_value*> (e);
             const int index = paramIndex (v->param_id);
-            if (index >= 0 && paramTable[index].kind != Kind::button)
+            if (index >= 0 && paramTable[index].kind == Kind::button)
+            {
+                // A press does nothing here, but the button still reports itself released, as it does in a block,
+                // so the host's copy does not stay pressed.
+                if (clampParam (paramTable[index], (float) v->value) >= 0.5f)
+                    report (p, out, 0, index, 0.0);
+            }
+            else if (index >= 0)
             {
                 const float value = clampParam (paramTable[index], (float) v->value);
                 changed |= p.values[index].exchange (value, std::memory_order_relaxed) != value;
@@ -297,6 +373,8 @@ void paramsFlush (const clap_plugin* plugin, const clap_input_events* in, const 
             }
         }
     }
+    if (p.refusedReports) // kept values after the flush's own events
+        finishReports (p, out, 0);
     if (changed) requestPaint (p);
 }
 
@@ -537,6 +615,8 @@ clap_process_status pluginProcess (const clap_plugin* plugin, const clap_process
         p.engine.settle();
 
     sendPageValues (p, process->out_events);
+    if (p.refusedReports & buttonRows) // rare: kept releases first, at frame 0, before the block's own events
+        resendReports (p, process->out_events, 0, buttonRows);
 
     // Events at the block's first frame come first, the transport after them: a setting the host sends with Play is
     // in place for what Play does (a synced LFO taking its place in the song).
@@ -592,6 +672,8 @@ clap_process_status pluginProcess (const clap_plugin* plugin, const clap_process
     }
     for (; next < count; ++next) // events stamped past the block (a host's mistake): applied at its end
         handle (p, in->get (in, next), process->out_events, lastFrame);
+    if (p.refusedReports) // rare: kept values after the block's own events, at its last frame
+        finishReports (p, process->out_events, lastFrame);
     p.framesDone.store (blockStart + (int64_t) frames, std::memory_order_release);
     if (p.hostScreen && (p.valuesMoved || p.hits.load (std::memory_order_relaxed) != p.engine.hitCount()))
     {

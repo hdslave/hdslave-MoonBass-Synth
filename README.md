@@ -21,7 +21,20 @@ Built for the Akai MPC Sample running [Melodee](https://github.com/keremimo/melo
 
 One punchy voice, triggered by MIDI notes (pads, keys, host sequencer) or its built-in Play trigger.
 
-Version 0.2.0. The custom screen uses `melodee.screen/1` on Melodee 0.7 and hdslaveOS based on it. Open Edit on the plug-in track or select PANEL on Stage.
+Version 0.2.1. The custom screen uses `melodee.screen/1` on Melodee 0.7 and hdslaveOS based on it. Open Edit on the plug-in track or select PANEL on Stage.
+
+In 0.2.1, a value the host refuses is kept. hdslaveOS and Melodee take every event a plug-in sends and never flush
+its parameters, so nothing changes on the MPC; other CLAP hosts may refuse an event when their queue is full, and may
+flush a plug-in that is not active. Play's own release, refused, now goes first in the next block or flush (at frame
+0, before that call's own events), so the host hears it before another press there, which gets its own release; it is
+always 0, so a retry never presses Play again. A value a MIDI controller set, refused, goes after the next block's or
+flush's own events (at a block's last frame), the parameter's value then, so a newer value the host sent is the last
+it hears. A state or preset loaded meanwhile drops neither. A refused one of those or a refused page edit asks the
+host to run MoonBass again (not active, to flush it); a flush with no output queue while not active asks for nothing,
+so a host that kept sending those cannot loop. Play pressed through a flush still does nothing, but now reports
+itself released, so a host's copy never stays pressed. Up to 0.2.0 a refused release or controller value was lost,
+and a refused page edit waited without asking. The fingerprints are unchanged; MoonBass has still not been run on
+the MPC.
 
 In 0.2.0, MoonBass holds up to hdslaveOS's − / +. Its library carries a drum map, so a plug-in track on it plays its
 pads as Drums: pads A01-A16 send keys 36-51 whatever the track's octave, key or scale, the Keys page names them
@@ -325,7 +338,7 @@ Needs Docker with a Linux arm64 context (Melodee's `colima-melodee` and its `mel
 tools/bench.sh      # instruction counts (Melodee's melodee-profiler image)
 ```
 
-The tests load the plug-in through the CLAP API and check (about 878,000 checks):
+The tests load the plug-in through the CLAP API and check (about 879,000 checks):
 - the description, its features and ports;
 - every parameter's range, default and text both ways, its page (three to a page, one section each) and the documented
   range ends;
@@ -374,6 +387,12 @@ The tests load the plug-in through the CLAP API and check (about 878,000 checks)
   after the host slept (its age counts audio frames, not wall time);
 - an event stamped past the block: applied at its end, and everything it makes the plug-in tell the host is
   stamped inside the block;
+- values the host refuses: Play's release (sent once, first in the next block, flush or inactive flush, recordable,
+  and never pressing again: the same sound; before a new press in that block, which gets its own release), a
+  controller's value (once, after the call's own events, never after the host's own newer value) and a page edit,
+  each asking to be run or flushed again; a waiting release surviving a state or preset load; a flush with no output
+  queue while not active asking for nothing; and Play pressed through a flush, active or not, reporting its release
+  without playing;
 - a state loaded over a ringing kick settling every glide at the next block, and a state from an unknown
   future version refused untouched;
 - hosts the usual harness does not imitate: no transport, a one-channel output, reactivation at a new rate

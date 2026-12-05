@@ -13,7 +13,7 @@
 #include <strings.h>
 
 #ifndef MOONBASS_VERSION
-#define MOONBASS_VERSION "0.2.0"
+#define MOONBASS_VERSION "0.2.1"
 #endif
 
 namespace moonbass
