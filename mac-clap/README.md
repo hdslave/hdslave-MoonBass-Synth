@@ -7,6 +7,17 @@ Separate desktop CLAP build of **hdslave MoonBass** for **FL Studio** (2024+) an
 - **Multi-Screen MPC Dashboard:** displays all of hdslave MoonBass's native MPC screens simultaneously on one resizable Retina/HiDPI panel (with the hardware `K1`–`K3` footer panels removed) and direct mouse, trackpad, and touch control over every parameter, plot, sequencer, and pad.
 - **Standalone from the MPC Sample build:** this directory is completely separate from the MPC Sample build in the repository root (`../src`, `../build.sh`). GitHub releases remain MPC Sample-only for now while the desktop builds are being finalized.
 
+Version 0.1.9 has the MPC build's fix for values a host refuses. A desktop host may refuse an event when its queue is
+full, and may flush a plug-in that is not active. Play's own release, refused, now goes first in the next block or
+flush, before that call's own events, so the host hears it before another press there (always 0, so a retry never
+presses Play again). A value a MIDI controller set, refused, goes after the next call's own events, the value then,
+so a newer value the host sent is the last it hears. A state loaded meanwhile drops neither, and MoonBass asks the
+host to run or flush it again; a flush with no output queue while not active asks for nothing. Play pressed through a
+flush still does nothing, but now reports itself released, so the host's copy never stays pressed. What MoonBass tells
+the host is now stamped inside the block even for an event a host stamps past it, as in the MPC build since 0.1.4.
+`host_test` checks these through the desktop wrapper, and `tile_test` checks the times on the inner plug-in. Up to
+0.1.8 a refused release or controller value was lost.
+
 Version 0.1.8 has the MPC build's fix for an LFO in step with the song (Clock a note value, Mode Free): a place told
 a little behind where it got to (a 64th note or less) holds it until the song is past it again, so no Square or Pulse
 edge comes twice, and the place it counts from follows the place told, so a slow drift never builds up into a long

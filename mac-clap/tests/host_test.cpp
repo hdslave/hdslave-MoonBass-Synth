@@ -1,5 +1,6 @@
 #include <clap/clap.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -44,6 +45,7 @@ struct StrictHostCtx
     int presetLoadedCalls = 0;
     int stateDirtyCalls = 0;
     int callbackRequests = 0;
+    int processRequests = 0;
     clap_id openGesture = CLAP_INVALID_ID;
     uint32_t lastOutTime = 0;
     int bareParamValues = 0;
@@ -119,7 +121,11 @@ const void* CLAP_ABI hostGetExtension (const clap_host_t* h, const char* id)
     return nullptr;
 }
 void CLAP_ABI hostRequestRestart (const clap_host_t* h) { checkHostPtr (h, "host.request_restart"); }
-void CLAP_ABI hostRequestProcess (const clap_host_t* h) { checkHostPtr (h, "host.request_process"); }
+void CLAP_ABI hostRequestProcess (const clap_host_t* h)
+{
+    checkHostPtr (h, "host.request_process");
+    ++static_cast<StrictHostCtx*> (h->host_data)->processRequests;
+}
 void CLAP_ABI hostRequestCallback (const clap_host_t* h)
 {
     checkHostPtr (h, "host.request_callback");
@@ -205,6 +211,405 @@ void writePpm (const std::string& path, const uint32_t* argb, int w, int h)
         std::fwrite (row.data(), 1, row.size(), f);
     }
     std::fclose (f);
+}
+
+// Reports the host refuses (0.1.9). A desktop host may refuse an output event when its queue is full, and may flush a
+// plug-in that is not active. A refused report is kept and sent once: Play's release first in the next block or
+// flush, a value a MIDI controller set after the call's own events (the value then). The plug-in asks to be run (not
+// active: flushed) again; a flush with no queue while not active asks for nothing; Play pressed through a flush does
+// nothing but reports its release.
+
+// The host's output queue, full for one parameter's events (gestures too) when `refused` names it.
+struct ReportOut
+{
+    std::vector<std::pair<clap_id, double>> values;
+    std::vector<uint32_t> times, flags;
+    clap_id refused = CLAP_INVALID_ID;
+    clap_id open = CLAP_INVALID_ID;
+    bool bare = false; // a value outside its gesture
+    clap_output_events_t list { this, push };
+
+    static bool CLAP_ABI push (const clap_output_events_t* l, const clap_event_header_t* h)
+    {
+        auto* self = static_cast<ReportOut*> (l->ctx);
+        if (!self || !h || h->space_id != CLAP_CORE_EVENT_SPACE_ID) return true;
+        if (h->type == CLAP_EVENT_PARAM_GESTURE_BEGIN || h->type == CLAP_EVENT_PARAM_GESTURE_END)
+        {
+            const auto* g = reinterpret_cast<const clap_event_param_gesture_t*> (h);
+            if (g->param_id == self->refused) return false;
+            self->open = h->type == CLAP_EVENT_PARAM_GESTURE_BEGIN ? g->param_id : CLAP_INVALID_ID;
+            return true;
+        }
+        if (h->type == CLAP_EVENT_PARAM_VALUE)
+        {
+            const auto* v = reinterpret_cast<const clap_event_param_value_t*> (h);
+            if (v->param_id == self->refused) return false;
+            self->bare |= v->param_id != self->open;
+            self->values.push_back ({ v->param_id, v->value });
+            self->times.push_back (h->time);
+            self->flags.push_back (h->flags);
+        }
+        return true;
+    }
+    size_t count (clap_id id, double value) const
+    {
+        return (size_t) std::count (values.begin(), values.end(), std::pair<clap_id, double> { id, value });
+    }
+    size_t countOf (clap_id id) const
+    {
+        return (size_t) std::count_if (values.begin(), values.end(), [id] (const auto& v) { return v.first == id; });
+    }
+    double lastOf (clap_id id) const
+    {
+        for (size_t i = values.size(); i-- > 0;)
+            if (values[i].first == id) return values[i].second;
+        return std::nan ("");
+    }
+    // Every report of `id` recordable (no flags) and at frame `time` (a kept release goes first in its block or flush,
+    // at 0; a kept value after the call's own events, at a block's last frame or a flush's 0).
+    bool plainAt (clap_id id, uint32_t time) const
+    {
+        for (size_t i = 0; i < values.size(); ++i)
+            if (values[i].first == id && (flags[i] != 0 || times[i] != time)) return false;
+        return true;
+    }
+};
+
+struct InEvents
+{
+    union Any
+    {
+        clap_event_header_t header;
+        clap_event_param_value_t param;
+        clap_event_midi_t midi;
+    };
+    std::vector<Any> list;
+    clap_input_events_t in { this, size, get };
+    static uint32_t CLAP_ABI size (const clap_input_events_t* l) { return (uint32_t) static_cast<const InEvents*> (l->ctx)->list.size(); }
+    static const clap_event_header_t* CLAP_ABI get (const clap_input_events_t* l, uint32_t i)
+    {
+        return &static_cast<const InEvents*> (l->ctx)->list[i].header;
+    }
+    void param (uint32_t time, clap_id id, double value)
+    {
+        Any a;
+        std::memset (&a, 0, sizeof (a));
+        a.param.header = { sizeof (clap_event_param_value_t), time, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_PARAM_VALUE, 0 };
+        a.param.param_id = id;
+        a.param.note_id = a.param.port_index = a.param.channel = a.param.key = -1;
+        a.param.value = value;
+        list.push_back (a);
+    }
+    void midi (uint32_t time, uint8_t status, uint8_t a1, uint8_t a2)
+    {
+        Any a;
+        std::memset (&a, 0, sizeof (a));
+        a.midi.header = { sizeof (clap_event_midi_t), time, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_MIDI, 0 };
+        a.midi.data[0] = status, a.midi.data[1] = a1, a.midi.data[2] = a2;
+        list.push_back (a);
+    }
+};
+
+// One wrapped plug-in on its own strict host.
+struct Wrapped
+{
+    StrictHostCtx ctx {};
+    clap_host_t host { CLAP_VERSION, &ctx, "hdslave-strict-host", "hdslave", "", "1.0.0",
+                       hostGetExtension, hostRequestRestart, hostRequestProcess, hostRequestCallback };
+    const clap_plugin_t* plug = nullptr;
+    const clap_plugin_params_t* params = nullptr;
+    const clap_plugin_state_t* state = nullptr;
+    clap_id play = CLAP_INVALID_ID, tune = CLAP_INVALID_ID;
+    bool active = false;
+
+    Wrapped (const clap_plugin_factory_t* factory, const char* id)
+    {
+        ctx.expectedHost = &host;
+        plug = factory->create_plugin (factory, &host, id);
+        if (!plug || !plug->init (plug)) return;
+        params = static_cast<const clap_plugin_params_t*> (plug->get_extension (plug, CLAP_EXT_PARAMS));
+        state = static_cast<const clap_plugin_state_t*> (plug->get_extension (plug, CLAP_EXT_STATE));
+        for (uint32_t i = 0; params && i < params->count (plug); ++i)
+        {
+            clap_param_info_t info {};
+            if (!params->get_info (plug, i, &info)) continue;
+            if (std::strcmp (info.name, "Play") == 0) play = info.id;
+            if (std::strcmp (info.name, "Tune") == 0) tune = info.id;
+        }
+        start();
+    }
+    ~Wrapped()
+    {
+        if (!plug) return;
+        stop();
+        plug->destroy (plug);
+    }
+    bool ok() const { return plug && params && state && play != CLAP_INVALID_ID && tune != CLAP_INVALID_ID; }
+    bool start()
+    {
+        active = plug->activate (plug, 48000.0, 32, 512) && plug->start_processing (plug);
+        return active;
+    }
+    void stop()
+    {
+        if (!active) return;
+        plug->stop_processing (plug);
+        plug->deactivate (plug);
+        active = false;
+    }
+    // A 256-frame block, its left channel added to `heard`.
+    void block (InEvents* events, ReportOut& out, std::vector<float>& heard)
+    {
+        InEvents none;
+        float l[256] {}, r[256] {};
+        float* outs[2] = { l, r };
+        clap_audio_buffer_t buffer { outs, nullptr, 2, 0, 0 };
+        clap_process_t proc {};
+        proc.frames_count = 256;
+        proc.audio_outputs = &buffer;
+        proc.audio_outputs_count = 1;
+        proc.in_events = events ? &events->in : &none.in;
+        proc.out_events = &out.list;
+        plug->process (plug, &proc);
+        heard.insert (heard.end(), l, l + 256);
+    }
+    void flush (InEvents* events, ReportOut* out)
+    {
+        InEvents none;
+        params->flush (plug, events ? &events->in : &none.in, out ? &out->list : nullptr);
+    }
+    double value (clap_id id)
+    {
+        double v = -1.0;
+        params->get_value (plug, id, &v);
+        return v;
+    }
+};
+
+float peakOf (const std::vector<float>& x)
+{
+    float p = 0.0f;
+    for (float v : x) p = std::max (p, std::fabs (v));
+    return p;
+}
+
+int reportFailures = 0, reportChecks = 0;
+#define RCHECK(c) do { ++reportChecks; if (!(c)) { ++reportFailures; std::fprintf (stderr, "FAIL host_test.cpp:%d  %s\n", __LINE__, #c); } } while (0)
+
+// Play's own release, refused in a block and the blocks after it: sent once at the first block or flush with room
+// (inactive by then, too), and the retries never press Play again: the sound is the same as when it was taken at once.
+void testReleaseRetry (const clap_plugin_factory_t* factory, const char* id)
+{
+    for (int retry = 0; retry < 3; ++retry) // the next block; a flush; a flush while not active
+    {
+        std::vector<float> heard[2];
+        for (int refuse = 0; refuse < 2; ++refuse)
+        {
+            Wrapped w (factory, id);
+            RCHECK (w.ok() && w.active);
+            if (!w.ok()) return;
+            ReportOut out;
+            out.refused = refuse ? w.play : CLAP_INVALID_ID;
+            InEvents press;
+            press.param (5, w.play, 1.0);
+            const int before = w.ctx.processRequests;
+            w.block (&press, out, heard[refuse]);
+            for (int b = 0; b < 8; ++b) w.block (nullptr, out, heard[refuse]);
+            RCHECK (out.values.size() == (refuse ? 0u : 1u));
+            if (refuse) RCHECK (w.ctx.processRequests > before);
+            out.refused = CLAP_INVALID_ID;
+            if (retry == 2) w.stop();
+            if (retry != 0) w.flush (nullptr, &out);
+            if (retry == 2) RCHECK (w.start());
+            for (int b = 0; b < 30; ++b) w.block (nullptr, out, heard[refuse]);
+            RCHECK (out.values.size() == 1 && out.count (w.play, 0.0) == 1);
+            if (refuse) RCHECK (out.plainAt (w.play, 0));
+            RCHECK (!out.bare && w.value (w.play) == 0.0);
+        }
+        RCHECK (peakOf (heard[0]) > 0.1f);
+        RCHECK (heard[0] == heard[1]);
+    }
+}
+
+// An inactive flush with no output queue keeps a waiting report and asks for no flush from inside it (a host that
+// answered with another such flush would loop): the next flush with a queue sends it.
+void testNullFlushNoLoop (const clap_plugin_factory_t* factory, const char* id)
+{
+    Wrapped w (factory, id);
+    RCHECK (w.ok());
+    if (!w.ok()) return;
+    ReportOut out;
+    out.refused = w.play;
+    InEvents press;
+    press.param (0, w.play, 1.0);
+    std::vector<float> heard;
+    w.block (&press, out, heard);
+    w.stop();
+    const int before = w.ctx.flushRequests;
+    w.flush (nullptr, nullptr);
+    w.flush (&press, nullptr); // another press, with nowhere to report its release
+    RCHECK (w.ctx.flushRequests == before);
+    out.refused = CLAP_INVALID_ID;
+    w.flush (nullptr, &out);
+    RCHECK (out.values.size() == 1 && out.count (w.play, 0.0) == 1 && out.plainAt (w.play, 0));
+}
+
+// Play pressed through a flush does nothing, active or not, but reports itself released, as it does in a block, so a
+// host's copy never stays pressed. Refused, the release waits for the next call, which the plug-in asks for. A value
+// under 0.5 is no press and reports nothing.
+void testFlushRelease (const clap_plugin_factory_t* factory, const char* id)
+{
+    for (int active = 0; active < 2; ++active)
+        for (int refuse = 0; refuse < 2; ++refuse)
+        {
+            Wrapped w (factory, id);
+            RCHECK (w.ok());
+            if (!w.ok()) return;
+            if (!active) w.stop();
+            ReportOut out;
+            out.refused = refuse ? w.play : CLAP_INVALID_ID;
+            InEvents press, soft;
+            press.param (0, w.play, 1.0);
+            soft.param (0, w.play, 0.4);
+            const int processBefore = w.ctx.processRequests, flushesBefore = w.ctx.flushRequests;
+            w.flush (&press, &out);
+            if (refuse)
+            {
+                RCHECK (out.values.empty());
+                RCHECK (active ? w.ctx.processRequests > processBefore : w.ctx.flushRequests > flushesBefore);
+                out.refused = CLAP_INVALID_ID;
+                w.flush (nullptr, &out);
+            }
+            RCHECK (out.values.size() == 1 && out.count (w.play, 0.0) == 1 && out.plainAt (w.play, 0));
+            w.flush (&soft, &out);
+            RCHECK (out.values.size() == 1);
+            if (!active) RCHECK (w.start());
+            std::vector<float> heard;
+            for (int b = 0; b < 20; ++b) w.block (nullptr, out, heard);
+            RCHECK (peakOf (heard) == 0.0f); // the press did not act, then or later
+            RCHECK (out.values.size() == 1 && !out.bare);
+        }
+}
+
+// A value a MIDI controller set, refused: kept and sent at the next block, the latest value once; refused again, asked
+// for again.
+void testControllerRetry (const clap_plugin_factory_t* factory, const char* id)
+{
+    Wrapped w (factory, id);
+    RCHECK (w.ok());
+    if (!w.ok()) return;
+    ReportOut out;
+    out.refused = w.tune;
+    InEvents cc;
+    cc.midi (3, 0xb0, 100, 64);
+    cc.midi (9, 0xb0, 100, 127);
+    std::vector<float> heard;
+    int before = w.ctx.processRequests;
+    w.block (&cc, out, heard);
+    RCHECK (w.ctx.processRequests > before && out.values.empty() && w.value (w.tune) == 1.0);
+    before = w.ctx.processRequests;
+    w.block (nullptr, out, heard); // still full
+    RCHECK (w.ctx.processRequests > before && out.values.empty());
+    out.refused = CLAP_INVALID_ID;
+    for (int b = 0; b < 4; ++b) w.block (nullptr, out, heard);
+    RCHECK (out.values.size() == 1 && out.count (w.tune, 1.0) == 1 && out.plainAt (w.tune, 255) && !out.bare);
+}
+
+// A refused report never lands after the host's own newer value. A controller sets Tune and the queue refuses its
+// report; in the next call (a block, or a flush) the host sets Tune itself at frame 0, with room in the queue. The
+// last Tune the host hears is the plug-in's own.
+void testRetryAfterHostValue (const clap_plugin_factory_t* factory, const char* id)
+{
+    for (int viaFlush = 0; viaFlush < 2; ++viaFlush)
+    {
+        Wrapped w (factory, id);
+        RCHECK (w.ok());
+        if (!w.ok()) return;
+        ReportOut out;
+        out.refused = w.tune;
+        InEvents cc, host;
+        cc.midi (3, 0xb0, 100, 38);
+        host.param (0, w.tune, 1.0);
+        std::vector<float> heard;
+        w.block (&cc, out, heard);
+        RCHECK (out.values.empty() && w.value (w.tune) == 38.0f / 127.0f);
+        out.refused = CLAP_INVALID_ID;
+        if (viaFlush)
+            w.flush (&host, &out);
+        else
+            w.block (&host, out, heard);
+        for (int b = 0; b < 4; ++b) w.block (nullptr, out, heard);
+        RCHECK (w.value (w.tune) == 1.0);
+        const double told = out.countOf (w.tune) ? out.lastOf (w.tune) : 1.0; // told nothing: the host's own value
+        RCHECK (told == w.value (w.tune) && !out.bare);
+    }
+}
+
+// A state or preset loaded while Play's refused release waits does not lose it: the next block sends it.
+void testLoadKeepsRelease (const clap_plugin_factory_t* factory, const char* id)
+{
+    Wrapped w (factory, id);
+    RCHECK (w.ok());
+    if (!w.ok()) return;
+    MemStream saved;
+    clap_ostream_t os { &saved, MemStream::write };
+    RCHECK (w.state->save (w.plug, &os));
+    ReportOut out;
+    out.refused = w.play;
+    InEvents press;
+    press.param (0, w.play, 1.0);
+    std::vector<float> heard;
+    w.block (&press, out, heard);
+    RCHECK (out.values.empty());
+    clap_istream_t is { &saved, MemStream::read };
+    RCHECK (w.state->load (w.plug, &is));
+    out.refused = CLAP_INVALID_ID;
+    w.block (nullptr, out, heard);
+    RCHECK (out.values.size() == 1 && out.count (w.play, 0.0) == 1 && !out.bare);
+}
+
+// A kept release goes first in the next call, before the call's own events. Play's release is refused in one block,
+// and again at the next block's start; then, with room, the host presses Play at frame 3 of a block. For Play the host
+// hears 0 at frame 0 and 0 at frame 3, nothing else, so its copy goes back to 0 between the two presses.
+void testReleaseBeforeNextPress (const clap_plugin_factory_t* factory, const char* id)
+{
+    Wrapped w (factory, id);
+    RCHECK (w.ok());
+    if (!w.ok()) return;
+    ReportOut out;
+    out.refused = w.play;
+    InEvents first, again;
+    first.param (5, w.play, 1.0);
+    again.param (3, w.play, 1.0);
+    std::vector<float> heard;
+    w.block (&first, out, heard);
+    w.block (nullptr, out, heard);
+    RCHECK (out.values.empty());
+    out.refused = CLAP_INVALID_ID;
+    w.block (&again, out, heard);
+    std::vector<uint32_t> times;
+    for (size_t i = 0; i < out.values.size(); ++i)
+        if (out.values[i].first == w.play)
+        {
+            RCHECK (out.values[i].second == 0.0 && out.flags[i] == 0);
+            times.push_back (out.times[i]);
+        }
+    RCHECK ((times == std::vector<uint32_t> { 0, 3 }));
+    RCHECK (std::is_sorted (out.times.begin(), out.times.end()) && !out.bare);
+}
+
+bool testReportRetries (const clap_plugin_factory_t* factory, const char* id)
+{
+    reportFailures = reportChecks = 0;
+    testReleaseRetry (factory, id);
+    testNullFlushNoLoop (factory, id);
+    testFlushRelease (factory, id);
+    testControllerRetry (factory, id);
+    testRetryAfterHostValue (factory, id);
+    testLoadKeepsRelease (factory, id);
+    testReleaseBeforeNextPress (factory, id);
+    std::printf ("%s  report retries: %d checks, %d failed\n", reportFailures == 0 ? "PASS" : "FAIL", reportChecks, reportFailures);
+    return reportFailures == 0;
 }
 
 std::string resolveBinaryPath (const std::string& clapPath, std::string& baseOut)
@@ -457,6 +862,7 @@ bool testOnePlugin (const std::string& clapPath, const std::string& snapDir)
     plug->stop_processing (plug);
     plug->deactivate (plug);
     plug->destroy (plug);
+    const bool reportsKept = testReportRetries (factory, desc->id);
     entry->deinit();
 
 #ifdef _WIN32
@@ -464,7 +870,7 @@ bool testOnePlugin (const std::string& clapPath, const std::string& snapDir)
 #else
     dlclose (lib);
 #endif
-    return true;
+    return reportsKept;
 }
 } // namespace
 

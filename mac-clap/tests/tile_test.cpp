@@ -1,9 +1,11 @@
 // The Orbital Impact tile (tile 0) as the desktop panel paints it: whole, every 16 ms while the panel is open. A note
 // through process() must set off the hit's animation there and end on the resting picture; a hit while the panel
 // was shut (no paint for a quarter of a second) must not play when it opens again. Built with the inner plug-in's
-// sources, as the bundle's inner object is.
+// sources, as the bundle's inner object is. Also checks the inner plug-in's output events directly (the desktop
+// wrapper sorts and clamps them, which would hide a mistake): in time order and inside the block.
 #include "moonbass.cpp"
 
+#include <algorithm>
 #include <cstdio>
 #include <vector>
 
@@ -80,11 +82,91 @@ struct Tile
         return globe;
     }
 };
+// What the inner plug-in tells the host stays inside the block and in time order, even for inputs a host stamps past
+// the block's end (applied at its end): a controller and Play stamped past it, in the block after a controller report
+// the host refused, which goes again at that block's last frame.
+struct Told
+{
+    std::vector<uint32_t> times;
+    bool refuse = false;
+};
+bool toldPush (const clap_output_events_t* list, const clap_event_header_t* h)
+{
+    auto* told = static_cast<Told*> (list->ctx);
+    if (told->refuse) return false;
+    told->times.push_back (h->time);
+    return true;
+}
+struct Inputs
+{
+    union Any
+    {
+        clap_event_header_t header;
+        clap_event_param_value_t param;
+        clap_event_midi_t midi;
+    };
+    std::vector<Any> list;
+    static uint32_t size (const clap_input_events_t* l) { return (uint32_t) static_cast<const Inputs*> (l->ctx)->list.size(); }
+    static const clap_event_header_t* get (const clap_input_events_t* l, uint32_t i) { return &static_cast<const Inputs*> (l->ctx)->list[i].header; }
+    void param (uint32_t time, clap_id id, double value)
+    {
+        Any a;
+        std::memset (&a, 0, sizeof (a));
+        a.param.header = { sizeof (clap_event_param_value_t), time, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_PARAM_VALUE, 0 };
+        a.param.param_id = id, a.param.note_id = a.param.port_index = a.param.channel = a.param.key = -1, a.param.value = value;
+        list.push_back (a);
+    }
+    void midi (uint32_t time, uint8_t status, uint8_t a1, uint8_t a2)
+    {
+        Any a;
+        std::memset (&a, 0, sizeof (a));
+        a.midi.header = { sizeof (clap_event_midi_t), time, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_MIDI, 0 };
+        a.midi.data[0] = status, a.midi.data[1] = a1, a.midi.data[2] = a2;
+        list.push_back (a);
+    }
+};
+void testOutputTimes()
+{
+    auto* factory = static_cast<const clap_plugin_factory*> (clap_entry.get_factory (CLAP_PLUGIN_FACTORY_ID));
+    const clap_plugin_t* plugin = factory->create_plugin (factory, &host, "com.hdslave.moonbass");
+    plugin->init (plugin);
+    plugin->activate (plugin, 48000.0, 1, 256);
+    plugin->start_processing (plugin);
+    Told told;
+    auto block = [&] (Inputs& inputs) {
+        float left[256] {}, right[256] {};
+        float* channels[2] = { left, right };
+        clap_audio_buffer_t audio {};
+        audio.data32 = channels, audio.channel_count = 2;
+        const clap_input_events_t in { &inputs, Inputs::size, Inputs::get };
+        const clap_output_events_t out { &told, toldPush };
+        clap_process_t process {};
+        process.frames_count = 256, process.audio_outputs = &audio, process.audio_outputs_count = 1;
+        process.in_events = &in, process.out_events = &out, process.steady_time = -1;
+        plugin->process (plugin, &process);
+    };
+    Inputs refused, late;
+    refused.midi (10, 0xb0, 100, 64); // Tune, its report refused
+    late.midi (300, 0xb0, 101, 64); // Pitch, stamped past the block
+    late.param (400, moonbass::ParamId::play, 1.0); // Play, stamped past the block
+    told.refuse = true;
+    block (refused);
+    told.refuse = false;
+    block (late);
+    check (told.times.size() == 3, "the late controller, Play's release and the kept controller value are told");
+    check (std::is_sorted (told.times.begin(), told.times.end()), "the output events are in time order");
+    check (std::all_of (told.times.begin(), told.times.end(), [] (uint32_t t) { return t <= 255; }),
+           "the output events are inside the block");
+    plugin->stop_processing (plugin);
+    plugin->deactivate (plugin);
+    plugin->destroy (plugin);
+}
 } // namespace
 
 int main()
 {
     clap_entry.init ("");
+    testOutputTimes();
     {
         Tile t;
         check (t.tiles != nullptr, "the tiles extension");
