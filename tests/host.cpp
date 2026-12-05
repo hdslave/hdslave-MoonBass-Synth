@@ -4,7 +4,8 @@
 // Range and Pitch Mode, Dynamics, two hits on one frame, the LFOs (free, retriggered, one shot, in step with the
 // song, and with the song's place a little off its line), the CV inputs, the MIDI controller map, Play, and bounded output at random and extreme settings. Writes demo
 // renders as WAV files.
-//   host MoonBass.clap OUT_FOLDER
+//   host MoonBass.clap OUT_FOLDER MoonBass-loadhook.clap
+// (the third: the plug-in built with HDSLAVE_LOAD_HOOK, for testBlockInsideLoad)
 #include "wav.h"
 #include "../src/melodee_screen.h"
 
@@ -35,11 +36,17 @@ int failures = 0, checks = 0;
 const clap_plugin_entry* entry = nullptr;
 const clap_plugin_factory* factory = nullptr;
 
+// The hook a test build of the plug-in (HDSLAVE_LOAD_HOOK) calls at each step of a load: `loadPoint` runs there.
+std::function<void (int)> loadPoint;
+struct LoadHook { void (*point) (const clap_host*, int step); };
+const LoadHook loadHook { [] (const clap_host*, int step) { if (loadPoint) loadPoint (step); } };
+
 // The host side: log, and the two a preset load tells (counted); the plug-in must cope without the rest.
 int rescans = 0, presetsLoaded = 0, presetErrors = 0;
 int paints = 0, processRequests = 0, flushes = 0;
 const void* hostExtension (const clap_host*, const char* id)
 {
+    if (std::strcmp (id, "hdslave.test.load-point") == 0) return &loadHook;
     static const clap_host_log log { [] (const clap_host*, clap_log_severity s, const char* m) { std::printf ("  [plug-in log %d] %s\n", (int) s, m); } };
     static const clap_host_params params { [] (const clap_host*, clap_param_rescan_flags f) { rescans += (f & CLAP_PARAM_RESCAN_VALUES) != 0; },
                                            [] (const clap_host*, clap_id, clap_param_clear_flags) {}, [] (const clap_host*) { ++flushes; } };
@@ -2041,6 +2048,80 @@ void testLoadSettlesWhileRinging()
     CHECK (peak (after, 0, after.size()) == 0.0f);
 }
 
+// A block that runs while a state loads, between two of the main thread's steps (as the audio thread may), hears the
+// whole load, settled, or none of it: that block and every one after it are the same, to the bit, as with the load
+// just before it or just after it. Before 0.2.2 a block after the load asked for a settle but before it published the
+// values settled the old ones, and the loaded values then glided in at the next block. The hook build runs a block at
+// each step. Then again with a value a flush changed still waiting when the load starts (a page edit does the same):
+// the block takes the load whole, or that value alone, or nothing yet (the value and the load both at the next block);
+// with the stores only put in a better order, the waiting value would let a block take the loaded values with no
+// settle.
+void testBlockInsideLoad (const clap_plugin_factory* hooked)
+{
+    const auto* shipped = factory;
+    factory = hooked;
+    std::vector<uint8_t> state; // far from what plays: quiet, short, bright, tuned up
+    {
+        Instance s;
+        s.setup (clean ({ { "Volume", 0.05 }, { "Decay", 0.1 }, { "EQ", 1.0 }, { "Tune", 1.0 } }));
+        state = saveState (s);
+    }
+    for (const bool waiting : { false, true })
+    {
+        // `where` -1: the load, then the blocks; -2: a block, the load, the rest; -3: a block before the flush too;
+        // else a block at that step of the load.
+        auto run = [&] (int where, int* steps)
+        {
+            Instance a;
+            a.setup (clean());
+            a.play ({ { 0 } }, 0.02);
+            std::vector<float> heard, l, r;
+            auto block = [&] {
+                a.render (128, 128, l, r, stopped);
+                heard.insert (heard.end(), l.begin(), l.end());
+                heard.insert (heard.end(), r.begin(), r.end());
+            };
+            if (where == -3)
+                block();
+            if (waiting)
+            {
+                Events edit;
+                edit.param (0, a.id ("Volume"), 0.3);
+                a.params->flush (a.plugin, &edit.in, nullptr);
+            }
+            if (where == -2)
+                block();
+            loadPoint = [&] (int step) {
+                if (steps != nullptr) *steps = std::max (*steps, step);
+                if (step == where) block();
+            };
+            CHECK (loadState (a, state));
+            loadPoint = nullptr;
+            if (where == -1)
+                block();
+            for (int i = 0; i < 24; ++i)
+                block();
+            return heard;
+        };
+        int steps = 0;
+        const auto loadFirst = run (-1, &steps), blockFirst = run (-2, nullptr), blockBefore = run (-3, nullptr);
+        CHECK (steps == 5);
+        CHECK (loadFirst != blockFirst);
+        CHECK (waiting == (blockBefore != blockFirst) && loadFirst != blockBefore);
+        for (int step = 1; step <= steps; ++step)
+        {
+            const auto heard = run (step, nullptr);
+            const bool whole = heard == loadFirst, none = heard == blockFirst, held = heard == blockBefore;
+            if (! whole && ! none && ! held)
+                std::printf ("  a block at step %d of %d of a load%s heard part of it\n", step, steps, waiting ? " (a value waiting)" : "");
+            CHECK (whole || none || held);
+            CHECK (step != 1 || none);
+            CHECK (step != steps || whole);
+        }
+    }
+    factory = shipped;
+}
+
 // The cheap guards: a null host or id makes no plug-in, null text parses to nothing, a rate of 0 (or no number)
 // does not activate, a state from an unknown future version is refused untouched, and a choke carrying a note id
 // only stops the hit that id played.
@@ -2468,6 +2549,22 @@ int main (int argc, char** argv)
     testRetryAfterHostValue();
     testLoadKeepsRelease();
     testReleaseBeforeNextPress();
+    if (argc > 3)
+    {
+        void* hookLibrary = dlopen (argv[3], RTLD_NOW | RTLD_LOCAL);
+        const auto* hookEntry = hookLibrary ? static_cast<const clap_plugin_entry*> (dlsym (hookLibrary, "clap_entry")) : nullptr;
+        CHECK (hookEntry != nullptr && hookEntry->init (argv[3]));
+        if (hookEntry != nullptr)
+        {
+            testBlockInsideLoad (static_cast<const clap_plugin_factory*> (hookEntry->get_factory (CLAP_PLUGIN_FACTORY_ID)));
+            hookEntry->deinit();
+        }
+    }
+    else
+    {
+        std::printf ("FAIL no load-hook build given (the third argument)\n");
+        ++failures;
+    }
     entry->deinit();
     std::printf ("%d checks, %d failed\n", checks, failures);
     return failures == 0 ? 0 : 1;

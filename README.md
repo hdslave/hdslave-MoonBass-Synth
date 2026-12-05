@@ -27,7 +27,18 @@ Built for the Akai MPC Sample running [Melodee](https://github.com/keremimo/melo
 
 One punchy voice, triggered by MIDI notes (pads, keys, host sequencer) or its built-in Play trigger.
 
-Version 0.2.1. The custom screen uses `melodee.screen/1` on Melodee 0.7 and hdslaveOS based on it. Open Edit on the plug-in track or select PANEL on Stage.
+Version 0.2.2. The custom screen uses `melodee.screen/1` on Melodee 0.7 and hdslaveOS based on it. Open Edit on the plug-in track or select PANEL on Stage.
+
+In 0.2.2, a block that runs while a state or preset loads takes the whole load, settled, or none of it. On the MPC a
+preset picked while a track plays loads on the main thread as the audio thread runs blocks. Up to 0.2.1 the load asked
+for its settle before it wrote its values and told the audio side last, and a block read the settle on its own, so a
+block in between settled the old sound and the loaded one then glided in. Now a load writes its values while a count
+is odd and makes it even after them; a block takes them only from an even count that did not move while it read them,
+and settles when that count is newer than the last it took. So a page edit or a flush still waiting when a load starts
+cannot let a block take the loaded values without their settle either. A test build with a hook runs a block at each
+step of a load (one partway through its values), with and without a value waiting, and finds the same output, to the
+bit, as when that block runs before the load or after it (with a value waiting, possibly before that value too). The
+fingerprints are unchanged; MoonBass has still not been run on the MPC.
 
 In 0.2.1, a value the host refuses is kept. hdslaveOS and Melodee take every event a plug-in sends and never flush
 its parameters, so nothing changes on the MPC; other CLAP hosts may refuse an event when their queue is full, and may
@@ -399,8 +410,9 @@ The tests load the plug-in through the CLAP API and check (about 879,000 checks)
   each asking to be run or flushed again; a waiting release surviving a state or preset load; a flush with no output
   queue while not active asking for nothing; and Play pressed through a flush, active or not, reporting its release
   without playing;
-- a state loaded over a ringing kick settling every glide at the next block, and a state from an unknown
-  future version refused untouched;
+- a state loaded over a ringing kick settling every glide at the next block; a block run at each step of a load
+  (a test build's hook) taking the whole load, settled, or none of it, to the bit, also with a flushed value still
+  waiting; and a state from an unknown future version refused untouched;
 - hosts the usual harness does not imitate: no transport, a one-channel output, reactivation at a new rate
   (then identical to a fresh instance there, to the bit), a null host or plug-in id, null parameter text, a
   sample rate of 0, a choke carrying a note id, and chokes of any key while silent.
