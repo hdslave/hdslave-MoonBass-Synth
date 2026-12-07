@@ -15,6 +15,12 @@
   </tr>
 </table>
 
+## Annotated control guides
+
+[MPC Sample](docs/control-guides/mpc/README.md)
+
+[![MoonBass on MPC Sample with callouts for its controls](docs/control-guides/mpc/overview.webp)](docs/control-guides/mpc/README.md)
+
 > **Desktop CLAP version (macOS & Windows):** A separate desktop CLAP build with all MPC screens on one interactive panel lives in [**`mac-clap/`**](mac-clap/) (`cd mac-clap && ./install-macos.sh`). Releases in this repo stay MPC Sample-only for now while the desktop builds are being finalized.
 
 Built for the Akai MPC Sample running [Melodee](https://github.com/keremimo/melodee-sample) / [hdslaveOS](https://github.com/hdslave/hdslaveOS) (64-bit ARM Linux, Cortex-A55). Hosts list it as **hdslave MoonBass** (id `com.hdslave.moonbass`). It models the Jomox ModBase 09 (Mk I and Mk II) and MBase 11 — all eight front-panel knobs plus every hidden menu, second-function, LFO, metal noise, and CV modulation parameter — organized across 14 pages on its reactive **Orbital Impact** screen.
