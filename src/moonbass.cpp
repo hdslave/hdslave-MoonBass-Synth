@@ -8,6 +8,12 @@
 
 #include <clap/clap.h>
 
+#ifdef MOONBASS_SP16
+#include "screen_sp16.h"
+#include <sixteen/screen-v1.h>
+#include <cstddef>
+#endif
+
 #include <algorithm>
 #include <atomic>
 #include <cstdio>
@@ -79,13 +85,60 @@ struct Plugin
     // flush touch it (never a load).
     uint64_t refusedReports = 0;
     bool active = false;
+#ifdef MOONBASS_SP16
+    // The SP-16 page (screen_sp16.h) and what it uses of the host. All main thread, but the redraw flag (any thread)
+    // and the edit queue (the main thread writes it; process, or a flush, reads it).
+    sp16::Page page16;
+    const sixteen_host_screen_t* hostScreen16 = nullptr;
+    const clap_host_remote_controls* hostRemote = nullptr;
+    const clap_host_timer_support* hostTimer = nullptr;
+    const clap_host_state* hostState = nullptr;
+    mutable std::atomic<bool> redraw16 { false };
+    clap_id timer16 = CLAP_INVALID_ID;
+    int gestureRow = -1;       // the row whose drag gesture is open
+    bool gestureSent = false;  // its begin is queued (else the drag's values go as plain values)
+    bool valueHeld = false;    // a value of it the queue had no room for: sent before its end
+    bool unsaved16 = false;    // a page edit the host's state is still to be marked dirty for
+    // The page's edits for the host, in order: gesture begins, values, ends. A value queued before the latest load
+    // (its generation) is dropped when sent; the begins and ends around it still go, so each begin has its end.
+    struct Edit16
+    {
+        uint16_t type;
+        uint16_t generation;
+        clap_id id;
+        float value;
+    };
+    static constexpr uint32_t queue16Size = 256;
+    Edit16 queue16[queue16Size] {};
+    std::atomic<uint32_t> queue16Write { 0 }, queue16Read { 0 };
+    std::atomic<uint16_t> generation16 { 0 };
+#endif
 };
 
 Plugin& of (const clap_plugin* p) { return *static_cast<Plugin*> (p->plugin_data); }
 
+#ifdef MOONBASS_SP16
+// The SP-16 page's redraws, merged (SPEC 9.1): asked once, from any thread, until the next render clears the flag. The
+// fences keep each side from missing the other's change on ARM.
+void askRedraw16 (const Plugin& p)
+{
+    std::atomic_thread_fence (std::memory_order_seq_cst);
+    if (p.hostScreen16 != nullptr && ! p.redraw16.exchange (true, std::memory_order_relaxed))
+        p.hostScreen16->request_redraw (p.host);
+}
+void clearRedraw16 (const Plugin& p)
+{
+    p.redraw16.store (false, std::memory_order_relaxed);
+    std::atomic_thread_fence (std::memory_order_seq_cst);
+}
+#endif
+
 void requestPaint (const Plugin& p, uint32_t flags = 0)
 {
     if (p.hostScreen && p.hostScreen->redraw) p.hostScreen->redraw (p.host, flags);
+#ifdef MOONBASS_SP16
+    askRedraw16 (p);
+#endif
 }
 
 // Parameters --------------------------------------------------------------------------------------------------
@@ -230,6 +283,43 @@ void sendPageValues (Plugin& p, const clap_output_events* out)
     if (refused) askToReport (p);
 }
 
+#ifdef MOONBASS_SP16
+// The SP-16 page's queued edits, told to the host at the start of a block or flush. Refused, the rest waits, in order,
+// for the next call, which is asked for. With no queue at all everything waits.
+void send16 (Plugin& p, const clap_output_events* out)
+{
+    uint32_t r = p.queue16Read.load (std::memory_order_relaxed);
+    const uint32_t w = p.queue16Write.load (std::memory_order_acquire);
+    if (out == nullptr || r == w)
+        return;
+    const uint16_t generation = p.generation16.load (std::memory_order_acquire);
+    for (; r != w; ++r)
+    {
+        const auto& e = p.queue16[r % Plugin::queue16Size];
+        bool told;
+        if (e.type == CLAP_EVENT_PARAM_VALUE)
+        {
+            if (e.generation != generation) // queued before a load: the load's value stands
+                continue;
+            told = tellHost (out, 0, e.id, e.value);
+        }
+        else
+        {
+            clap_event_param_gesture g {};
+            g.header = { sizeof (g), 0, CLAP_CORE_EVENT_SPACE_ID, e.type, 0 };
+            g.param_id = e.id;
+            told = out->try_push (out, &g.header);
+        }
+        if (! told)
+        {
+            askToReport (p);
+            break;
+        }
+    }
+    p.queue16Read.store (r, std::memory_order_release);
+}
+#endif
+
 // The hardware's MIDI controller map (the ModBase 09's; the MBase 11 shares 100-117): a controller sets its parameter,
 // as turning it would, and the host is told. Any MIDI channel: the host's track is the channel.
 // 120, 121 and 123 at 0 are MIDI's All Sound Off, Reset All Controllers and All Notes Off, which hosts send on stop
@@ -346,6 +436,9 @@ void paramsFlush (const clap_plugin* plugin, const clap_input_events* in, const 
 {
     auto& p = of (plugin);
     sendPageValues (p, out);
+#ifdef MOONBASS_SP16
+    send16 (p, out);
+#endif
     if (p.refusedReports & buttonRows) // kept releases first, before the flush's own events
         resendReports (p, out, 0, buttonRows);
     bool changed = false;
@@ -417,6 +510,129 @@ bool readAll (const clap_istream* s, void* data, uint64_t size)
     return true;
 }
 
+#ifdef MOONBASS_SP16
+// The SP-16 page's edits (main thread) --------------------------------------------------------------------------
+
+uint32_t room16 (const Plugin& p)
+{
+    return Plugin::queue16Size - (p.queue16Write.load (std::memory_order_relaxed) - p.queue16Read.load (std::memory_order_acquire));
+}
+
+void queue16 (Plugin& p, uint16_t type, int row, float value = 0.0f)
+{
+    const uint32_t w = p.queue16Write.load (std::memory_order_relaxed);
+    p.queue16[w % Plugin::queue16Size] = { type, p.generation16.load (std::memory_order_relaxed), paramTable[row].id, value };
+    p.queue16Write.store (w + 1, std::memory_order_release);
+}
+
+// The open drag's gesture ends: the value the queue had no room for first (unless a load replaced it), then the end.
+void endGesture16 (Plugin& p, bool sendHeld)
+{
+    if (p.gestureRow < 0)
+        return;
+    if (p.gestureSent)
+    {
+        if (p.valueHeld && sendHeld)
+            queue16 (p, CLAP_EVENT_PARAM_VALUE, p.gestureRow, p.values[p.gestureRow].load (std::memory_order_relaxed));
+        queue16 (p, CLAP_EVENT_PARAM_GESTURE_END, p.gestureRow);
+    }
+    p.gestureRow = -1, p.gestureSent = p.valueHeld = false;
+}
+
+// The host is asked to take what is queued: a flush (or its next block), and a block (a sleeping instrument wakes).
+void wake16 (const Plugin& p)
+{
+    if (p.hostParams != nullptr && p.hostParams->request_flush != nullptr)
+        p.hostParams->request_flush (p.host);
+    if (p.host->request_process != nullptr)
+        p.host->request_process (p.host);
+}
+
+// The host's state is marked unsaved once an edit is done: a drag at its end, any other edit at once.
+void markDirty16 (Plugin& p)
+{
+    if (! p.unsaved16 || p.gestureRow >= 0)
+        return;
+    p.unsaved16 = false;
+    if (p.hostState != nullptr && p.hostState->mark_dirty != nullptr)
+        p.hostState->mark_dirty (p.host);
+}
+
+// What the page asked: the kick played (as the MPC page's push: stamped in audio frames, sounded at the next block's
+// frame 0); a drag's gesture begun or ended; a value set, which the engine takes at the next block and the host is
+// told of, in the drag's gesture or in one of its own. Room is kept for every begin's end: a drag whose values find
+// the queue full sends its last value before its end, and an edit with no room for a gesture goes as a plain value.
+void apply16 (Plugin& p, const sp16::Page::Input& in, bool suggest)
+{
+    bool wake = false;
+    if (in.press)
+    {
+        p.pressFrame.store (p.framesDone.load (std::memory_order_relaxed), std::memory_order_release);
+        if (p.host->request_process != nullptr)
+            p.host->request_process (p.host);
+    }
+    if (in.begin >= 0)
+    {
+        endGesture16 (p, true);
+        p.gestureRow = in.begin;
+        p.gestureSent = room16 (p) >= 3; // its begin, a value and its end
+        p.valueHeld = false;
+        if (p.gestureSent)
+            queue16 (p, CLAP_EVENT_PARAM_GESTURE_BEGIN, in.begin);
+        wake = true;
+    }
+    if (in.row >= 0)
+    {
+        const int row = in.row;
+        const float v = clampParam (paramTable[row], in.value);
+        p.values[row].store (v, std::memory_order_relaxed);
+        p.mainChanged.store (true, std::memory_order_release);
+        if (p.gestureRow == row && p.gestureSent)
+        {
+            p.valueHeld = room16 (p) < 3; // two places kept: the drag's last value and its end
+            if (! p.valueHeld)
+                queue16 (p, CLAP_EVENT_PARAM_VALUE, row, v);
+        }
+        else if (p.gestureRow != row && room16 (p) >= 3)
+        {
+            queue16 (p, CLAP_EVENT_PARAM_GESTURE_BEGIN, row);
+            queue16 (p, CLAP_EVENT_PARAM_VALUE, row, v);
+            queue16 (p, CLAP_EVENT_PARAM_GESTURE_END, row);
+        }
+        else
+            p.outgoing.fetch_or (uint64_t (1) << row, std::memory_order_release);
+        p.unsaved16 = true;
+        if (p.hostParams != nullptr && p.hostParams->rescan != nullptr)
+            p.hostParams->rescan (p.host, CLAP_PARAM_RESCAN_VALUES);
+        wake = true;
+    }
+    if (in.end >= 0 && in.end == p.gestureRow)
+    {
+        endGesture16 (p, true);
+        wake = true;
+    }
+    if (wake)
+        wake16 (p);
+    markDirty16 (p);
+    if (in.pageChanged && suggest && p.hostRemote != nullptr && p.hostRemote->suggest_page != nullptr)
+        p.hostRemote->suggest_page (p.host, p.page16.pageId());
+}
+
+// A load (main thread) replaces the page's edits: values queued before it are dropped, and a drag in progress ends
+// there (its later moves change nothing).
+void loaded16 (Plugin& p)
+{
+    p.generation16.fetch_add (1, std::memory_order_release);
+    (void) p.page16.cancelDrag();
+    if (p.gestureRow >= 0)
+    {
+        endGesture16 (p, false);
+        wake16 (p);
+    }
+    p.unsaved16 = false;
+}
+#endif
+
 // Test builds only (`make` with HDSLAVE_LOAD_HOOK, for tests/host.cpp): a host offering this extension is called at
 // each step of a load, and runs a block there, as an audio thread may while the main thread loads. The shipped build
 // has no hook.
@@ -431,6 +647,9 @@ struct LoadHook { void (*point) (const clap_host* host, int step); };
 // Every value at once, from the main thread (a state or a preset loaded).
 void setAll (Plugin& p, const float* values)
 {
+#ifdef MOONBASS_SP16
+    loaded16 (p);
+#endif
     LOAD_POINT (p, 1);
     const uint32_t count = p.loadCount.load (std::memory_order_relaxed);
     p.loadCount.store (count + 1, std::memory_order_relaxed); // odd: being written
@@ -568,6 +787,17 @@ bool pluginInit (const clap_plugin* plugin)
     (void) padsJson();
     p.hostScreen = static_cast<const melodee_screen_host_t*> (p.host->get_extension (p.host, MELODEE_SCREEN_CLAP_HOST));
     p.hostParams = static_cast<const clap_host_params*> (p.host->get_extension (p.host, CLAP_EXT_PARAMS));
+#ifdef MOONBASS_SP16
+    const auto* screen16 = static_cast<const sixteen_host_screen_t*> (p.host->get_extension (p.host, SIXTEEN_EXT_SCREEN_HOST));
+    if (screen16 != nullptr && screen16->struct_size >= offsetof (sixteen_host_screen_t, request_redraw) + sizeof (screen16->request_redraw)
+        && screen16->version == SIXTEEN_SCREEN_VERSION && screen16->request_redraw != nullptr)
+        p.hostScreen16 = screen16;
+    p.hostRemote = static_cast<const clap_host_remote_controls*> (p.host->get_extension (p.host, CLAP_EXT_REMOTE_CONTROLS));
+    if (p.hostRemote == nullptr)
+        p.hostRemote = static_cast<const clap_host_remote_controls*> (p.host->get_extension (p.host, CLAP_EXT_REMOTE_CONTROLS_COMPAT));
+    p.hostTimer = static_cast<const clap_host_timer_support*> (p.host->get_extension (p.host, CLAP_EXT_TIMER_SUPPORT));
+    p.hostState = static_cast<const clap_host_state*> (p.host->get_extension (p.host, CLAP_EXT_STATE));
+#endif
     for (uint32_t i = 0; i < paramCount; ++i)
     {
         p.values[i].store (paramTable[i].def, std::memory_order_relaxed);
@@ -580,6 +810,10 @@ bool pluginInit (const clap_plugin* plugin)
 void pluginDestroy (const clap_plugin* plugin)
 {
     auto* p = &of (plugin);
+#ifdef MOONBASS_SP16
+    if (p->timer16 != CLAP_INVALID_ID && p->hostTimer != nullptr && p->hostTimer->unregister_timer != nullptr)
+        p->hostTimer->unregister_timer (p->host, p->timer16); // a page the host left open (it should close it first)
+#endif
     p->~Plugin();
     ::operator delete (p, std::align_val_t (64));
 }
@@ -609,6 +843,11 @@ struct FlushDenormals
     uint64_t saved;
     FlushDenormals() { asm volatile ("mrs %0, fpcr" : "=r"(saved)); asm volatile ("msr fpcr, %0" ::"r"(saved | (1ull << 24))); }
     ~FlushDenormals() { asm volatile ("msr fpcr, %0" ::"r"(saved)); }
+#elif defined(__arm__)
+    // The SP-16's Cortex-A9: FPSCR.FZ, the flush-to-zero the 64-bit path asks of FPCR (whatever the host left set).
+    uint32_t saved;
+    FlushDenormals() { asm volatile ("vmrs %0, fpscr" : "=r"(saved)); asm volatile ("vmsr fpscr, %0" ::"r"(saved | (1u << 24))); }
+    ~FlushDenormals() { asm volatile ("vmsr fpscr, %0" ::"r"(saved)); }
 #elif defined(__SSE__)
     unsigned saved;
     FlushDenormals() { saved = __builtin_ia32_stmxcsr(); __builtin_ia32_ldmxcsr (saved | 0x8040); }
@@ -651,6 +890,9 @@ clap_process_status pluginProcess (const clap_plugin* plugin, const clap_process
     }
 
     sendPageValues (p, process->out_events);
+#ifdef MOONBASS_SP16
+    send16 (p, process->out_events);
+#endif
     if (p.refusedReports & buttonRows) // rare: kept releases first, at frame 0, before the block's own events
         resendReports (p, process->out_events, 0, buttonRows);
 
@@ -717,6 +959,15 @@ clap_process_status pluginProcess (const clap_plugin* plugin, const clap_process
         p.hits.store (p.engine.hitCount(), std::memory_order_release);
         requestPaint (p);
     }
+#ifdef MOONBASS_SP16
+    // The SP-16 page: the hits it shows and the values it draws, whatever host draws it (v1 hosts never ask).
+    if (p.valuesMoved || p.hits.load (std::memory_order_relaxed) != p.engine.hitCount())
+    {
+        p.hitStrength.store (p.engine.lastHitStrength(), std::memory_order_relaxed);
+        p.hits.store (p.engine.hitCount(), std::memory_order_release);
+        askRedraw16 (p);
+    }
+#endif
     p.valuesMoved = false;
     // Never "sleep": a synced LFO must hear the next Play, which is no event. (Melodee puts an idle instrument to sleep
     // itself, and the engine does no work once the kick has died away.)
@@ -780,8 +1031,152 @@ void screenControls (const void* plugin, uint32_t ids[3])
 }
 const melodee_screen_t screenExtension { screenDraw, screenInput, screenControls };
 
+#ifdef MOONBASS_SP16
+// The SP-16 page: org.sixteen.screen/2 and /1, the remote-controls pages, the timer ---------------------------
+constexpr uint32_t frameMs16 = 33; // the timer's period; it asks for a frame only while something moves
+
+void open16 (Plugin& p, bool v2)
+{
+    if (! p.page16.open())
+        return; // no memory for the globe: the page stays blank
+    clearRedraw16 (p); // a request made while the page was closed was ignored: ask again
+    if (v2 && p.timer16 == CLAP_INVALID_ID && p.hostTimer != nullptr && p.hostTimer->register_timer != nullptr)
+    {
+        clap_id id = CLAP_INVALID_ID;
+        if (p.hostTimer->register_timer (p.host, frameMs16, &id))
+            p.timer16 = id;
+    }
+    if (v2 && p.hostRemote != nullptr && p.hostRemote->suggest_page != nullptr)
+        p.hostRemote->suggest_page (p.host, p.page16.pageId());
+    askRedraw16 (p);
+}
+
+void close16 (Plugin& p)
+{
+    if (p.timer16 != CLAP_INVALID_ID && p.hostTimer != nullptr && p.hostTimer->unregister_timer != nullptr)
+        p.hostTimer->unregister_timer (p.host, p.timer16);
+    p.timer16 = CLAP_INVALID_ID;
+    if (p.page16.opened())
+        apply16 (p, p.page16.close(), false); // a drag in progress ends with the page
+}
+
+Plugin* plugin16 (const void* plugin) { return plugin != nullptr ? &of (static_cast<const clap_plugin*> (plugin)) : nullptr; }
+
+bool touch16 (const void* plugin, int32_t phase, int32_t x, int32_t y, bool v2)
+{
+    Plugin* p = plugin16 (plugin);
+    if (p == nullptr || ! p->page16.opened() || phase < SIXTEEN_TOUCH_DOWN || phase > SIXTEEN_TOUCH_UP)
+        return false;
+    sp16::Page::Input in;
+    const bool used = p->page16.touch (phase, x, y, p->values, in);
+    apply16 (*p, in, v2);
+    return used;
+}
+
+bool turn16 (const void* plugin, int32_t delta, bool v2)
+{
+    Plugin* p = plugin16 (plugin);
+    if (p == nullptr || ! p->page16.opened())
+        return false;
+    const auto in = p->page16.turn (delta);
+    apply16 (*p, in, v2);
+    return in.pageChanged;
+}
+
+bool push16 (const void* plugin, bool v2)
+{
+    Plugin* p = plugin16 (plugin);
+    if (p == nullptr || ! p->page16.opened())
+        return false;
+    apply16 (*p, p->page16.push(), v2);
+    return true;
+}
+
+bool preferredSize16 (const void*, uint16_t* w, uint16_t* h)
+{
+    if (w == nullptr || h == nullptr)
+        return false;
+    *w = sp16::width, *h = sp16::height;
+    return true;
+}
+void onOpen16 (const void* plugin, uint16_t, uint16_t)
+{
+    if (Plugin* p = plugin16 (plugin)) open16 (*p, true);
+}
+void onClose16 (const void* plugin)
+{
+    if (Plugin* p = plugin16 (plugin)) close16 (*p);
+}
+uint32_t render16 (const void* plugin, const sixteen_screen_surface_t* s, bool force, sixteen_screen_rect_t* dirty, uint32_t maxDirty)
+{
+    Plugin* p = plugin16 (plugin);
+    if (p == nullptr || s == nullptr || s->struct_size < offsetof (sixteen_screen_surface_t, now_ms) + sizeof (s->now_ms)
+        || s->version != SIXTEEN_SCREEN_VERSION || s->pixels == nullptr || s->stride < s->width || dirty == nullptr || maxDirty == 0)
+        return 0;
+    clearRedraw16 (*p); // before the values are read
+    const uint32_t hits = p->hits.load (std::memory_order_acquire);
+    const uint32_t n = p->page16.render (s->pixels, s->width, s->height, s->stride, s->now_ms, force, p->values, hits,
+                                         p->hitStrength.load (std::memory_order_relaxed), dirty,
+                                         std::min<uint32_t> (maxDirty, SIXTEEN_SCREEN_MAX_DIRTY));
+    if (p->timer16 == CLAP_INVALID_ID && p->page16.animating (hits))
+        askRedraw16 (*p); // no timer: each moving frame asks for the next
+    return n;
+}
+bool touchV2 (const void* plugin, int32_t phase, int32_t x, int32_t y) { return touch16 (plugin, phase, x, y, true); }
+bool turnV2 (const void* plugin, int32_t delta) { return turn16 (plugin, delta, true); }
+bool pushV2 (const void* plugin) { return push16 (plugin, true); }
+const sixteen_plugin_screen_t screen16Extension { sizeof (sixteen_plugin_screen_t), SIXTEEN_SCREEN_VERSION, preferredSize16, onOpen16, onClose16,
+                                                   render16, touchV2, turnV2, pushV2 };
+
+// Version 1 (frozen): a fixed 780 x 285 canvas the host renders every frame; the encoders follow knobs().
+void onOpenV1 (const void* plugin)
+{
+    if (Plugin* p = plugin16 (plugin)) open16 (*p, false);
+}
+bool renderV1 (const void* plugin, const sixteen_screen_surface_v1_t* s, bool force)
+{
+    Plugin* p = plugin16 (plugin);
+    if (p == nullptr || s == nullptr || s->pixels == nullptr || s->width != SIXTEEN_SCREEN_V1_WIDTH || s->height != SIXTEEN_SCREEN_V1_HEIGHT
+        || s->stride < s->width)
+        return false;
+    sixteen_screen_rect_t dirty[SIXTEEN_SCREEN_MAX_DIRTY];
+    return p->page16.render (s->pixels, s->width, s->height, s->stride, s->now_ms, force, p->values, p->hits.load (std::memory_order_acquire),
+                             p->hitStrength.load (std::memory_order_relaxed), dirty, SIXTEEN_SCREEN_MAX_DIRTY) > 0;
+}
+bool touchV1 (const void* plugin, int32_t phase, int32_t x, int32_t y) { return touch16 (plugin, phase, x, y, false); }
+bool turnV1 (const void* plugin, int32_t delta) { return turn16 (plugin, delta, false); }
+bool pushV1 (const void* plugin) { return push16 (plugin, false); }
+bool knobsV1 (const void* plugin, uint32_t ids[SIXTEEN_SCREEN_V1_KNOB_COUNT], char tab[SIXTEEN_SCREEN_V1_TAB_NAME_SIZE])
+{
+    Plugin* p = plugin16 (plugin);
+    if (p == nullptr || ids == nullptr || tab == nullptr)
+        return false;
+    p->page16.knobs (ids, tab, SIXTEEN_SCREEN_V1_TAB_NAME_SIZE);
+    return true;
+}
+const sixteen_plugin_screen_v1_t screen16V1Extension { onOpenV1, onClose16, renderV1, touchV1, turnV1, pushV1, knobsV1 };
+
+uint32_t remoteCount16 (const clap_plugin*) { return sp16::remotePageCount; }
+bool remoteGet16 (const clap_plugin*, uint32_t index, clap_remote_controls_page_t* page) { return sp16::Page::remotePage (index, page); }
+const clap_plugin_remote_controls remoteExtension16 { remoteCount16, remoteGet16 };
+
+void onTimer16 (const clap_plugin* plugin, clap_id id)
+{
+    auto& p = of (plugin);
+    if (id == p.timer16 && p.page16.animating (p.hits.load (std::memory_order_acquire)))
+        askRedraw16 (p);
+}
+const clap_plugin_timer_support timerExtension16 { onTimer16 };
+#endif
+
 const void* pluginExtension (const clap_plugin*, const char* id)
 {
+#ifdef MOONBASS_SP16
+    if (std::strcmp (id, SIXTEEN_EXT_SCREEN) == 0) return &screen16Extension;
+    if (std::strcmp (id, SIXTEEN_EXT_SCREEN_V1) == 0) return &screen16V1Extension;
+    if (std::strcmp (id, CLAP_EXT_REMOTE_CONTROLS) == 0 || std::strcmp (id, CLAP_EXT_REMOTE_CONTROLS_COMPAT) == 0) return &remoteExtension16;
+    if (std::strcmp (id, CLAP_EXT_TIMER_SUPPORT) == 0) return &timerExtension16;
+#endif
     if (std::strcmp (id, MELODEE_SCREEN_CLAP) == 0) return &screenExtension;
     if (std::strcmp (id, CLAP_EXT_PARAMS) == 0) return &paramsExtension;
     if (std::strcmp (id, CLAP_EXT_STATE) == 0) return &stateExtension;

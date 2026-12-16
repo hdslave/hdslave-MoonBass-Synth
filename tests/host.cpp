@@ -18,6 +18,7 @@
 #include <cstring>
 #include <dlfcn.h>
 #include <functional>
+#include <limits>
 #include <map>
 #include <random>
 #include <set>
@@ -1378,7 +1379,7 @@ void testPositionJitter()
         }
         for (uint64_t e : heard.at)
         {
-            long nearest = 1L << 40;
+            long nearest = std::numeric_limits<long>::max();
             for (uint64_t d : due)
                 nearest = std::min (nearest, std::labs ((long) e - (long) d));
             x.worst = std::max (x.worst, nearest);
@@ -1468,7 +1469,7 @@ void testPositionJitter()
         for (uint64_t e : heard.at)
         {
             after += e + 64 >= at && (double) e <= (double) at + 0.07 / perFrame;
-            long nearest = 1L << 40;
+            long nearest = std::numeric_limits<long>::max();
             for (uint64_t d : due)
                 nearest = std::min (nearest, std::labs ((long) e - (long) d));
             worst = std::max (worst, nearest);

@@ -2,7 +2,18 @@
 // plays it, and prints the time a block takes here. tools/bench.sh runs it under callgrind for instruction counts
 // (exact and repeatable, unlike timings on a computer that is not the MPC).
 //   bench [worst|typical|stopped] [SECONDS]
+// Built for the SP-16 (MOONBASS_SP16, `make build/sp16/bench`): 44.1 kHz in 64-frame blocks, the hits as far apart in
+// time, and each process call between bench_begin and bench_end, where tools/bench-sp16.sh counts its instructions
+// under qemu-arm.
 #include "../src/moonbass.cpp"
+
+#ifdef MOONBASS_BENCH_MARKERS
+extern "C" __attribute__ ((noinline)) void bench_begin() { asm volatile (""); }
+extern "C" __attribute__ ((noinline)) void bench_end() { asm volatile (""); }
+#else
+inline void bench_begin() {}
+inline void bench_end() {}
+#endif
 
 #include <chrono>
 #include <string>
@@ -12,8 +23,15 @@ int main (int argc, char** argv)
 {
     const std::string mode = argc > 1 ? argv[1] : "worst";
     const double seconds = argc > 2 ? std::atof (argv[2]) : 10.0;
+#ifdef MOONBASS_SP16
+    constexpr double rate = 44100.0;
+    constexpr uint32_t block = 64;
+    constexpr uint32_t worstEvery = 9, typicalEvery = 345; // 13.1 ms, 500.7 ms
+#else
     constexpr double rate = 48000.0;
     constexpr uint32_t block = 128;
+    constexpr uint32_t worstEvery = 5, typicalEvery = 188; // 13.3 ms, 501.3 ms
+#endif
 
     static const clap_host host { CLAP_VERSION, nullptr, "bench", "", "", "1", [] (const clap_host*, const char*) -> const void* { return nullptr; },
                                   [] (const clap_host*) {}, [] (const clap_host*) {}, [] (const clap_host*) {} };
@@ -24,7 +42,7 @@ int main (int argc, char** argv)
     plugin->activate (plugin, rate, 1, block);
     plugin->start_processing (plugin);
 
-    // The patch: worst keeps every part busy all the time (a hit every 5 blocks, 13 ms, with the longest gate, so the
+    // The patch: worst keeps every part busy all the time (a hit every 13 ms, with the longest gate, so the
     // attack section never rests: both metal noises, both LFOs, a long decay); typical is the default kick on every
     // beat at 120 BPM; stopped renders with nothing sounding.
     std::vector<std::pair<uint32_t, double>> values;
@@ -35,10 +53,10 @@ int main (int argc, char** argv)
         values = { { gateTime, 1.0 }, { metalNoise1, 499 }, { metalNoise2, 333 }, { noise2Mask, 16 }, { noise, 0.8 }, { decay, 1.0 },
                    { harmonics, 0.5 }, { compression, 0.2 }, { lfo1Int, 0.3 }, { lfo1Dest, 1 }, { lfo1Mode, 0 }, { lfo2Int, 0.2 },
                    { lfo2Clock, 8 }, { lfo2Wave, 9 } };
-        every = 5;
+        every = worstEvery;
     }
     else if (mode == "typical")
-        every = 188; // 500 ms
+        every = typicalEvery; // 500 ms
 
     struct Events
     {
@@ -90,7 +108,9 @@ int main (int argc, char** argv)
         p.audio_outputs_count = 1;
         p.in_events = b == 0 ? &first.in : (every > 0 && b % every == 0 ? &hit.in : &none.in);
         p.out_events = &out;
+        bench_begin();
         plugin->process (plugin, &p);
+        bench_end();
         sum += left[0];
     }
     const double us = std::chrono::duration<double, std::micro> (std::chrono::steady_clock::now() - t0).count();

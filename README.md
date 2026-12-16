@@ -17,9 +17,11 @@
 
 ## Annotated control guides
 
-[MPC Sample](docs/control-guides/mpc/README.md)
+[MPC Sample](docs/control-guides/mpc/README.md) · [SP-16](docs/control-guides/sp16/README.md)
 
 [![MoonBass on MPC Sample with callouts for its controls](docs/control-guides/mpc/overview.webp)](docs/control-guides/mpc/README.md)
+
+[![MoonBass on the SP-16: the moon, PLAY, seven tabs and the six controls of the KICK page](docs/control-guides/sp16/kick.png)](docs/control-guides/sp16/README.md)
 
 > **Desktop CLAP version (macOS & Windows):** A separate desktop CLAP build with all MPC screens on one interactive panel lives in [**`mac-clap/`**](mac-clap/) (`cd mac-clap && ./install-macos.sh`). Releases in this repo stay MPC Sample-only for now while the desktop builds are being finalized.
 
@@ -435,6 +437,95 @@ It hashes every output sample's bits against `tests/fingerprint.txt`. Work meant
 speed-up, must leave every hash as it is. A change meant to change the sound updates them with
 `make fingerprint-update` (run inside the build image). The hashes hold for Melodee's build image and these compiler
 flags.
+
+## Build for SP-16
+
+Version `0.2.2-sp16.1` is MoonBass for the Pioneer TORAIZ SP-16 under DriftOS, built from these same sources with
+`MOONBASS_SP16`. It keeps the CLAP id, every parameter (ids, ranges, choices and defaults), the presets and the state
+format, so a project or preset moves between the two. In place of Orbital Impact it draws a 780 × 285 page of its own
+(`src/screen_sp16.h`) through `org.sixteen.screen/2`, with dirty rectangles, `request_redraw` and `clap.timer-support`
+only while something moves, and keeps `org.sixteen.screen/1` beside it for older hosts. `clap.remote-controls` lists
+seven six-knob pages that follow the page's tabs (`suggest_page`); Play, a button that springs back, is on none of them
+(the moon, PLAY and the selector's push play the kick). How to use it: [the SP-16 guide](docs/control-guides/sp16/README.md).
+
+**Not yet run on an SP-16.** Everything below ran in software: the ARM build under qemu-arm as a Cortex-A9. Nobody has
+listened to it on a unit, and its touch response and audio load there are untested.
+
+It builds in the sp16plugins toolchain image (GCC 11 for ARMv7-A with NEON, softfp, against a glibc 2.13 sysroot, with
+qemu-arm). The stick ZIP and the conformance check need a checkout of [sp16plugins](https://github.com/hdslave/sp16plugins)
+(0.2, `7e9603d`, whose screen headers are in `third_party/sp16plugins/`).
+
+```sh
+MOONBASS_IMAGE=sp16-toolchain:gcc11-egl ./build.sh -j2 sp16-test sp16-preview
+```
+
+```sh
+tools/package-sp16.sh ~/src/sp16plugins build/MoonBass-sp16.clap build/MoonBass-0.2.2-sp16.1.zip
+```
+
+- `make sp16` builds `build/MoonBass-sp16.clap`: 32-bit ARM, `-O3 -march=armv7-a -mtune=cortex-a9 -mfpu=neon
+  -mfloat-abi=softfp`, needing only libc and libm (glibc 2.13 or older symbols). The ZIP puts it at
+  `Plugins/MoonBass.clap`, with the guide and licences in `PluginDocs/hdslave MoonBass-docs/`.
+- `make sp16-preview` builds an arm64 Linux copy of the SP-16 edition for DriftOS's Mac preview,
+  `build/preview/data/driftos/Plugins/MoonBass.clap`.
+- `make sp16-test` runs `sp16-check-glibc`, then under qemu-arm as a Cortex-A9: the host tests (`tests/host.cpp`, about
+  879,700 checks), the engine checks (`tests/unit.cpp`), the SP-16 page and its glue (`tests/sp16.cpp`, about 9,800
+  checks) and the ARM build's own fingerprint, `tests/fingerprint-sp16.txt` (the same 64 scenarios). GCC 11 for ARMv7
+  gives other bits than the MPC's build, so none of its hashes matches `tests/fingerprint.txt`; within the ARM build,
+  blocks of 1, 37 and 4096 frames give the same output to the bit. After a change meant to change the sound,
+  `make sp16-fingerprint-update` rewrites the ARM hashes.
+
+`tests/sp16.cpp` drives the built plug-in through its CLAP entry, as an SP-16 host does:
+- the remote-control pages: every id a parameter, none twice, slots 7 and 8 empty, every parameter but Play on one; and
+  version 1's knobs following the page;
+- a drag on each card of each page changes that parameter alone, in one gesture (begin, values, end, each value inside
+  it), and marks the host's state once, when it ends; an empty card does nothing; a tap steps a choice (and from the last
+  to the first) and leaves any other card alone; the moon, PLAY and the selector's push play the kick at the next block;
+- the page closed during a drag (versions 2 and 1) ends its gesture; a preset loaded during a drag ends it, and the
+  drag's later moves change nothing; a 700-move drag with no block to take it keeps every begin's end and tells the
+  parameter's last value; a host that takes two events a block gets the rest in order and is asked for more blocks;
+- the state saved after page edits loads as the same values, and draws the same page;
+- the canvas, kept by the host as the SDK asks, with guard pixels before, after and beside it (a wider stride): a whole
+  render paints it all, opaque, and reports one rectangle; with nothing changed nothing is painted; after every change
+  (a value, the host's automation, each 16 ms of a hit's life, a page, a card lit by a drag) the rectangles cover every
+  changed pixel, lie inside the canvas, and the partial render equals a whole one; a host that takes one rectangle gets
+  one around them all; a smaller canvas, and version 1's fixed one, are painted inside too;
+- redraws: the timer is registered while the page is open and asks for frames only while something moves; a hit or
+  the host's automation asks once; without a timer each moving frame asks for the next.
+
+Each group of checks was shown to fail on at least one deliberately broken build (no gesture end; a close that leaves the drag open; a
+duplicate page id; a drag on the wrong parameter; a card's rectangle not reported; a canvas clipped a pixel too wide; a
+card not repainted on a value; no dirty mark; the timer left registered; a load that leaves the drag going; a state that
+loses an edit; no redraw on a hit; a push that plays nothing; one rectangle a pixel too wide). The test writes panel
+captures to `build/sp16/page-*.png`.
+
+The independent checker from sp16plugins, built for ARM in the same image with the SDK at `/sdk` and this repository at
+`/work`, passes on the unit build (41 passed, 0 failed, 2 skipped, 1 warning: Play is a momentary parameter, which
+SPEC 6.6 discourages; it is kept for the MPC build's projects) and on the ZIP:
+
+```sh
+cmake -S /sdk -B build/check-arm -DCMAKE_BUILD_TYPE=Release -DSP16PLUGINS_BUILD_TEMPLATE=OFF -DCMAKE_TOOLCHAIN_FILE=/sdk/template/cmake/sp16plugins-unit.cmake
+cmake --build build/check-arm --target sp16plugins-check -j2
+qemu-arm -cpu cortex-a9 -L /opt/sp16/sysroot build/check-arm/conformance/sp16plugins-check --unit -j 2 build/MoonBass-sp16.clap
+qemu-arm -cpu cortex-a9 -L /opt/sp16/sysroot build/check-arm/conformance/sp16plugins-check --zip build/MoonBass-0.2.2-sp16.1.zip
+```
+
+Cost on the SP-16, from `tools/bench-sp16.sh` (the bench's patches, `tests/bench.cpp`, at 44.1 kHz in 64-frame calls;
+guest instructions of each process call under qemu-arm as a Cortex-A9, counted by `tools/qemu-callback-count.c`):
+
+| Case | Average a call | Most in one call |
+|---|---|---|
+| Everything busy (a hit every 13 ms with the longest gate: both metal noises, both LFOs, Harmonics, Compression) | about 149,000 | about 162,000 |
+| The default kick on every beat at 120 BPM | about 36,000 | about 74,000 |
+| Stopped | about 560 | about 1,700 |
+
+These are counts of instructions in an emulator, not times on a unit. They run against the toolchain's C library,
+whose maths functions are soft-float; the unit's own may cost less. The block sets the Cortex-A9's flush-to-zero
+(FPSCR.FZ) for its length and puts it back after, as the 64-bit build does with FPCR.
+
+The SP-16 page is drawn on the host's UI thread, never the audio one. A DriftOS PLUGIN track plays an untransposed pad
+at MIDI key 60, which with the default Key Range (C1-F3, Semitones) is two octaves above the Pitch setting; the
+[guide](docs/control-guides/sp16/README.md#which-key-plays-the-kick) says how to play the kick as set.
 
 ## Install
 

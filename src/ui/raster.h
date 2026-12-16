@@ -123,6 +123,10 @@ private:
     }
 
     // The background, sixteen pixels a step (W * H is a multiple of four for every region: the rest pixel by pixel).
+    // GCC 11 for 32-bit ARM (the SP-16 build) misreads the rest's loop as one that may run 2^30 times and refuses it
+    // under -Werror; it runs at most 15 times. The pragma changes no code (the MPC build is the same to the byte).
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Waggressive-loop-optimizations"
     template<int N>
     static void clear (Ink* p)
     {
@@ -131,6 +135,7 @@ private:
             for (int k = 0; k < 16; ++k) p[i + k] = background;
         for (; i < N; ++i) p[i] = background;
     }
+#pragma GCC diagnostic pop
     bool ensure()
     {
         if (prior) return true;

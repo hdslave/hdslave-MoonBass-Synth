@@ -1,0 +1,72 @@
+# hdslave MoonBass for SP-16
+
+MoonBass is an analog-style kick drum: a falling pitch sweep, a click and noise at the attack, a decaying tail, metallic noise, two LFOs and four virtual CV inputs. This SP-16 edition has the same sound engine, parameters, presets and saved state as the MPC Sample build.
+
+![The KICK page: the moon, PLAY, six controls and the pitch and amp graphs](kick.png)
+
+Interface version **0.2.2-sp16.1**. It has been tested in software only (ARM build under an emulator). It has not yet been run on an SP-16, so touch response and audio load on the unit are untested.
+
+## Start playing
+
+1. Extract the SP-16 ZIP at the root of your USB stick. Keep `Plugins/MoonBass.clap` in place. The guide and licences live in `PluginDocs/hdslave MoonBass-docs/`. The presets are built in.
+2. In DriftOS, open **TRACK MENU** on an unused track. Set **TRACK TYPE** to **PLUGIN**, choose **SELECT PLUGIN → hdslave MoonBass**, then tap **OPEN UI**. Use the host's preset controls to change presets.
+3. Tap the moon or **PLAY**, or press the selector, to hear the kick. Drag **Pitch** up or down to tune it, then **Decay** to lengthen or shorten its tail.
+4. Before you program a pattern, read [Which key plays the kick](#which-key-plays-the-kick): with the default **Key Range**, a pad that sends MIDI key 60 plays the kick two octaves above its Pitch setting.
+
+## The page
+
+| Area | What it does |
+| --- | --- |
+| Moon (left) | Tap anywhere on it to play the kick. It squashes, flashes and sends out a shockwave on every hit, from the pads, the sequencer or the page. A harder hit draws a stronger wave. |
+| **PLAY** | Plays the kick, like the moon. It lights orange for a moment on every hit. |
+| Tabs (top right) | **KICK**, **TONE**, **METAL+KEYS**, **LFO 1**, **LFO 2**, **CV 1-2** and **CV 3-4**. Tap one to show its six controls. The six encoders follow the tab. |
+| Cards K1–K6 | The six controls of the tab: **K1–K3** on the top row, **K4–K6** below, the same order as the encoders. Each card shows the name, the value and a bar for where the value sits in its range. |
+| **PITCH** graph | The first 100 ms of the pitch sweep, from **Tune**, **Pitch** and any CV routed to them. |
+| **AMP** graph | The first 400 ms of the level: **Gate Time**, then **Decay** and **Compression**. |
+
+## Touch and the selector
+
+- Drag a card **up or right** to raise its value, **down or left** to lower it. The first movement picks the direction. The card keeps its parameter until you lift your finger, even if you slide across another one, and it has a lilac outline while you drag.
+- A continuous control (Tune, Decay, Speed and so on) covers its whole range in 160 pixels of drag. A control with up to 17 steps (the choices, and Noise 2 Mask) moves one step every 12 pixels. Metal Noise 1 and 2 (500 settings) and the CV amounts (256) cover their range in 160 pixels, in whole steps; use the encoders for single steps.
+- Tap a choice (**Wave**, **Dest**, **Mode**, **Clock**, **Key Range**, **Pitch Mode** or a **CV Dest**) to step to its next setting; after the last it starts again from the first. A tap on any other card changes nothing.
+- Turn the selector to move between tabs. Press it to play the kick.
+- The hardware encoders and the touch screen edit the same values. Every finished drag or tap marks the project as changed, so a save keeps it.
+
+## Pages
+
+| Tab | K1 | K2 | K3 | K4 | K5 | K6 |
+| --- | --- | --- | --- | --- | --- | --- |
+| **KICK** | Tune | Pitch | Decay | Harmonics | Pulse | Noise |
+| **TONE** | Attack | EQ | Volume | Gate Time | Compression | — |
+| **METAL+KEYS** | Metal Noise 1 | Metal Noise 2 | Noise 2 Mask | Key Range | Pitch Mode | Dynamics |
+| **LFO 1** | Wave | Speed | Int | Dest | Mode | Clock |
+| **LFO 2** | Wave | Speed | Int | Dest | Mode | Clock |
+| **CV 1-2** | CV 1 Dest | CV 1 Amt | CV 1 In | CV 2 Dest | CV 2 Amt | CV 2 In |
+| **CV 3-4** | CV 3 Dest | CV 3 Amt | CV 3 In | CV 4 Dest | CV 4 Amt | CV 4 In |
+
+**Play** is on no encoder page: it is a button that springs back, so it belongs to the moon, **PLAY** and the selector. Every control is described in the [MoonBass README](https://github.com/hdslave/hdslave-MoonBass-Synth#controls); the parameters are the same as on the MPC Sample.
+
+![The TONE page: its sixth place is empty](tone.png)
+
+![The METAL+KEYS page](metal-keys.png)
+
+![The LFO 1 page](lfo1.png)
+
+![The CV 3-4 page](cv34.png)
+
+![A hit: the moon squashed and lit, its shockwave spreading, PLAY lit](hit.png)
+
+## Which key plays the kick
+
+MoonBass sets the kick's pitch from the key it is played with, as the original hardware does. **Key Range** (on **METAL+KEYS**) chooses which keys count, from the range's lowest key up; **Pitch Mode** chooses how far each key moves it. The default range is **C1-F3** (MIDI 36–65) with **Semitones**, so MIDI 36 plays the kick at its **Pitch** setting and each key above it plays a semitone higher.
+
+A DriftOS PLUGIN track sends MIDI key 60 for a pad with no transposition. With the defaults, that key plays the kick **24 semitones (two octaves) above** its Pitch setting: a 50 Hz kick sounds at 200 Hz. Either:
+
+- set **Key Range** to **All Keys**: every key then plays the kick exactly as set, which suits a one-kick track; or
+- keep a key range and have the track send C1 (MIDI 36) for the kick as set, and higher keys for higher kicks.
+
+Saved projects and presets keep their own Key Range, so check it after loading one.
+
+## Notes
+
+The images are 780 × 285 renders from the ARM plug-in under an emulator. The host adds its own header and encoder strip around them. This build has been tested in software only; it has not yet been run on an SP-16.

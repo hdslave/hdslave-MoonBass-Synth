@@ -7,6 +7,7 @@
 #   make page       build/page: the Orbital Impact page outside a host (renders a hit's frames; tools/bench.sh
 #                   counts a frame's instructions)
 #   make sanitize   the unit and host tests against a build with AddressSanitizer and UBSan
+#   make sp16 ...   the SP-16 edition (below)
 # The host test also loads build/test/MoonBass-loadhook.clap, the plug-in with a test hook in its loads (never shipped;
 # kept out of build/ itself, where the shipped .clap is the only one).
 CXX ?= g++
@@ -82,6 +83,75 @@ $(OUT)/page: tests/page.cpp $(HEADERS) Makefile
 	$(CXX) -std=c++17 $(OPT) $(WARN) -g -fno-exceptions -fno-rtti -Isrc tests/page.cpp -o $@
 
 page: $(OUT)/page
+
+# --- The SP-16 edition --------------------------------------------------------------------------------------------
+# The same sources for the Pioneer TORAIZ SP-16 (32-bit ARM, Cortex-A9 with NEON, glibc 2.13), with its own page
+# (src/screen_sp16.h, org.sixteen.screen/2 and /1), remote-controls pages and a timer: MOONBASS_SP16. Built in the
+# sp16plugins toolchain image, for example
+#   MOONBASS_IMAGE=sp16-toolchain:gcc11-egl ./build.sh -j2 sp16-test sp16-preview
+#   make sp16           build/MoonBass-sp16.clap (installed on the unit as Plugins/MoonBass.clap)
+#   make sp16-test      the glibc check, then under qemu-arm as a Cortex-A9: the host tests (tests/host.cpp), the
+#                       engine checks, the SP-16 page and its glue (tests/sp16.cpp, captures in build/sp16/), and the
+#                       ARM build's own fingerprint (tests/fingerprint-sp16.txt: another compiler, other bits)
+#   make sp16-preview   an arm64 Linux copy for DriftOS's Mac preview: build/preview/data/driftos/Plugins/MoonBass.clap
+#   make sp16-fingerprint-update   tests/fingerprint-sp16.txt from the ARM build, after a change meant to change the sound
+SP16_VERSION := 0.2.2-sp16.1
+SP16_CXX ?= arm-linux-gnueabi-g++
+SP16_OPT := -O3 -march=armv7-a -mtune=cortex-a9 -mfpu=neon -mfloat-abi=softfp -ffp-contract=fast -fno-math-errno -fno-trapping-math
+SP16_FLAGS := -DMOONBASS_SP16 -DMOONBASS_VERSION='"$(SP16_VERSION)"' -Ithird_party/sp16plugins
+SP16_HEADERS := $(HEADERS) $(wildcard third_party/sp16plugins/sixteen/*.h)
+SP16_RUN ?= qemu-arm -cpu cortex-a9 -L /opt/sp16/sysroot
+# The test programs link libstdc++ and libgcc in, as the plug-in does, so they run on the toolchain's glibc 2.13.
+SP16_TEST_FLAGS := -std=c++17 -O2 $(WARN) -Wno-psabi -Ithird_party/clap/include -Ithird_party/sp16plugins
+SP16_TEST_LINK := -static-libstdc++ -static-libgcc -ldl
+
+.PHONY: sp16 sp16-test sp16-preview sp16-fingerprint-update
+sp16: $(OUT)/MoonBass-sp16.clap
+sp16-preview: $(OUT)/preview/data/driftos/Plugins/MoonBass.clap
+
+$(OUT)/MoonBass-sp16.clap: $(SOURCES) $(SP16_HEADERS) src/exports.map Makefile
+	@mkdir -p $(OUT)
+	$(SP16_CXX) $(subst $(OPT),$(SP16_OPT),$(CXXFLAGS)) $(SP16_FLAGS) $(SOURCES) $(LDFLAGS) -o $@
+
+$(OUT)/sp16/MoonBass-loadhook.clap: $(SOURCES) $(SP16_HEADERS) src/exports.map Makefile
+	@mkdir -p $(OUT)/sp16
+	$(SP16_CXX) $(subst $(OPT),$(SP16_OPT),$(CXXFLAGS)) $(SP16_FLAGS) -DHDSLAVE_LOAD_HOOK $(SOURCES) $(LDFLAGS) -o $@
+
+$(OUT)/preview/data/driftos/Plugins/MoonBass.clap: $(SOURCES) $(SP16_HEADERS) src/exports.map Makefile
+	@mkdir -p $(dir $@)
+	$(CXX) $(CXXFLAGS) $(SP16_FLAGS) $(SOURCES) $(LDFLAGS) -o $@
+
+$(OUT)/sp16/host: tests/host.cpp tests/wav.h src/melodee_screen.h Makefile
+	@mkdir -p $(OUT)/sp16
+	$(SP16_CXX) $(SP16_TEST_FLAGS) $< $(SP16_TEST_LINK) -o $@
+
+$(OUT)/sp16/page-test: tests/sp16.cpp tests/png.h Makefile
+	@mkdir -p $(OUT)/sp16
+	$(SP16_CXX) $(SP16_TEST_FLAGS) $< $(SP16_TEST_LINK) -o $@
+
+$(OUT)/sp16/fingerprint: tests/fingerprint.cpp tests/fingerprint_scenarios.h Makefile
+	@mkdir -p $(OUT)/sp16
+	$(SP16_CXX) $(SP16_TEST_FLAGS) $< $(SP16_TEST_LINK) -o $@
+
+$(OUT)/sp16/unit: tests/unit.cpp src/engine.h src/params.h Makefile
+	@mkdir -p $(OUT)/sp16
+	$(SP16_CXX) -std=c++17 $(SP16_OPT) $(WARN) -Wno-psabi -fno-exceptions -fno-rtti -Isrc $< -static-libstdc++ -static-libgcc -o $@
+
+sp16-test: $(OUT)/MoonBass-sp16.clap $(OUT)/sp16/MoonBass-loadhook.clap $(OUT)/sp16/host $(OUT)/sp16/page-test $(OUT)/sp16/fingerprint $(OUT)/sp16/unit
+	sp16-check-glibc $(OUT)/MoonBass-sp16.clap
+	$(SP16_RUN) $(OUT)/sp16/host $(OUT)/MoonBass-sp16.clap $(OUT)/sp16 $(OUT)/sp16/MoonBass-loadhook.clap
+	$(SP16_RUN) $(OUT)/sp16/unit
+	$(SP16_RUN) $(OUT)/sp16/page-test $(OUT)/MoonBass-sp16.clap $(OUT)/sp16
+	$(SP16_RUN) $(OUT)/sp16/fingerprint $(OUT)/MoonBass-sp16.clap tests/fingerprint-sp16.txt > /dev/null
+
+# The bench (tests/bench.cpp) for the SP-16, with a marker either side of each process call: tools/bench-sp16.sh.
+$(OUT)/sp16/bench: tests/bench.cpp $(SOURCES) $(SP16_HEADERS) Makefile
+	@mkdir -p $(OUT)/sp16
+	$(SP16_CXX) -std=c++17 $(SP16_OPT) $(WARN) -Wno-psabi -no-pie -DMOONBASS_BENCH_MARKERS $(SP16_FLAGS) -Ithird_party/clap/include -Isrc \
+		tests/bench.cpp -static-libstdc++ -static-libgcc -o $@
+
+sp16-fingerprint-update: $(OUT)/MoonBass-sp16.clap $(OUT)/sp16/fingerprint
+	$(SP16_RUN) $(OUT)/sp16/fingerprint $(OUT)/MoonBass-sp16.clap > tests/fingerprint-sp16.txt
 
 clean:
 	rm -rf $(OUT)
