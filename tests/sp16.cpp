@@ -455,6 +455,37 @@ void testDragEveryControl()
     }
 }
 
+// A drag that comes back over where it went down gives the value it started from, on a continuous card and a stepped
+// one, and the value moves the way the finger does on both sides of the start.
+void testDragBackToStart()
+{
+    Instance a;
+    a.open();
+    struct Case { int page, card; };
+    for (const Case c : { Case { 0, 0 }, Case { 3, 0 } }) // Tune (continuous), LFO 1 Wave (a choice of 16)
+    {
+        a.toPage (c.page);
+        const clap_id id = a.page ((uint32_t) c.page)[c.card];
+        const double v0 = a.get (id);
+        const int x = cardX (c.card), y = cardY (c.card);
+        CHECK (a.touch (SIXTEEN_TOUCH_DOWN, x, y));
+        std::vector<Told> told;
+        const auto at = [&] (int up) {
+            CHECK (a.touch (SIXTEEN_TOUCH_MOVE, x, y - up));
+            for (const auto& t : a.drain()) told.push_back (t);
+            return a.get (id);
+        };
+        CHECK (at (40) > v0);
+        for (const int up : { 12, 6, 1, 0, -1, -6, -12 })
+            CHECK (at (up) == v0);
+        CHECK (at (-40) < v0);
+        CHECK (at (0) == v0);
+        CHECK (a.touch (SIXTEEN_TOUCH_UP, x, y));
+        for (const auto& t : a.drain()) told.push_back (t);
+        CHECK (balanced (told) && a.get (id) == v0);
+    }
+}
+
 // During a drag nothing is marked and the card is lit; a tap on a choice steps it in a gesture of its own; a tap on
 // another card changes nothing.
 void testTapsAndMarks()
@@ -813,6 +844,7 @@ int main (int argc, char** argv)
     CHECK (d != nullptr && std::strstr (d->version, "-sp16.") != nullptr);
     testRemotePages();
     testDragEveryControl();
+    testDragBackToStart();
     testTapsAndMarks();
     testPlays();
     testCloseAndLoadMidDrag();

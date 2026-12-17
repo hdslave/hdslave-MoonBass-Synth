@@ -389,7 +389,9 @@ public:
         if (dragging)
         {
             const int along = axis == 1 ? dx : dy;
-            const int travel = along > 0 ? along - dragSlop : along + dragSlop; // no jump where the drag starts
+            // Past the slop only, so the drag starts without a jump, and a finger back within the slop of where it
+            // went down gives the value the drag started from.
+            const int travel = along > dragSlop ? along - dragSlop : along < -dragSlop ? along + dragSlop : 0;
             const float v = dragged (p, startValue, travel);
             if (v != values[touchRow].load (std::memory_order_relaxed)) in.row = touchRow, in.value = v;
         }
