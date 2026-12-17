@@ -107,6 +107,13 @@ static_assert (sizeof (lfoClockBeats) / sizeof (lfoClockBeats[0]) == sizeof (lfo
 // load unchanged. Since 0.2.0 a key outside the range plays too (Engine::note), so no pad bank is ever silent.
 inline const char* const splitChoices[] = { "All Keys", "C1", "C1-C2", "C2-C3", "C3-C4", "C1-C6", "C1-F3" };
 constexpr int splitAnyNote = 0, splitC1F3 = 6;
+// The default: C1-F3, the hardware's own, where C1 plays the kick as set. The SP-16 edition starts on All Keys: a DriftOS
+// pad with no transposition sends MIDI key 60, which C1-F3 plays two octaves up. Presets keep their own Key Range.
+#ifdef MOONBASS_SP16
+constexpr int splitDefault = splitAnyNote;
+#else
+constexpr int splitDefault = splitC1F3;
+#endif
 struct KeyRange { int16_t low, high; };
 inline constexpr KeyRange splitRanges[] = { { 0, 127 }, { 36, 36 }, { 36, 48 }, { 48, 60 }, { 60, 72 }, { 36, 96 }, { 36, 65 } };
 inline const char* const pitchModeChoices[] = { "Linear", "Semitones" };
@@ -172,7 +179,7 @@ inline constexpr Param paramTable[] = {
     CHOICE (lfo2Mode, "LFO 2 Mode", "LFO 2", lfoModeChoices, 1.0f),
     CHOICE (lfo2Clock, "LFO 2 Clock", "LFO 2", lfoClockChoices, 0.0f),
     // 10: how notes play it
-    CHOICE (splitMode, "Key Range", "Play", splitChoices, splitC1F3),
+    CHOICE (splitMode, "Key Range", "Play", splitChoices, splitDefault),
     CHOICE (pitchMode, "Pitch Mode", "Play", pitchModeChoices, 1.0f),
     CONT (dynamics, "Dynamics", "Play", 0.0f, 1.0f, 1.0f, percent),
     // 11-14: the CV inputs, each with its destination and amount

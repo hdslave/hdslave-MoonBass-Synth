@@ -516,9 +516,14 @@ void testTapsAndMarks()
     CHECK (hostLog.marks == marks + 2);
     a.tap (cardX (1), cardY (1));
     CHECK (a.drain().empty() && a.get (speed) == s0 && hostLog.marks == marks + 2);
-    // The last choice steps round to the first: Key Range (C1-F3, the last) on the third page.
+    // The last choice steps round to the first: Key Range on the third page, which starts on All Keys (the first) in
+    // this edition, set to C1-F3 (the last).
     a.toPage (2);
     const clap_id range = a.page (2)[3];
+    CHECK (a.get (range) == infoOf (a, range).min_value && infoOf (a, range).default_value == infoOf (a, range).min_value);
+    if (a.active) a.block ({}, { { range, infoOf (a, range).max_value } });
+    else a.flush ({ { range, infoOf (a, range).max_value } });
+    a.drain();
     CHECK (a.get (range) == infoOf (a, range).max_value);
     a.tap (cardX (3), cardY (3));
     CHECK (a.get (range) == infoOf (a, range).min_value && balanced (a.drain()));

@@ -4,14 +4,14 @@ MoonBass is an analog-style kick drum: a falling pitch sweep, a click and noise 
 
 ![The KICK page: the moon, PLAY, six controls and the pitch and amp graphs](kick.png)
 
-Interface version **0.2.2-sp16.1**. It has been tested in software only (ARM build under an emulator). It has not yet been run on an SP-16, so touch response and audio load on the unit are untested.
+Interface version **0.2.2-sp16.2**. It has been tested in software only (ARM build under an emulator). It has not yet been run on an SP-16, so touch response and audio load on the unit are untested.
 
 ## Start playing
 
 1. Extract the SP-16 ZIP at the root of your USB stick. Keep `Plugins/MoonBass.clap` in place. The guide and licences live in `PluginDocs/hdslave MoonBass-docs/`. The presets are built in.
 2. In DriftOS, open **TRACK MENU** on an unused track. Set **TRACK TYPE** to **PLUGIN**, choose **SELECT PLUGIN → hdslave MoonBass**, then tap **OPEN UI**. Use the host's preset controls to change presets.
 3. Tap the moon or **PLAY**, or press the selector, to hear the kick. Drag **Pitch** up or down to tune it, then **Decay** to lengthen or shorten its tail.
-4. Before you program a pattern, read [Which key plays the kick](#which-key-plays-the-kick): with the default **Key Range**, a pad that sends MIDI key 60 plays the kick two octaves above its Pitch setting.
+4. New instances start with **Key Range** at **All Keys**, so a DriftOS pad (MIDI key 60) plays the kick as set. Presets and saved projects keep their own Key Range: see [Which key plays the kick](#which-key-plays-the-kick).
 
 ## The page
 
@@ -58,14 +58,13 @@ Interface version **0.2.2-sp16.1**. It has been tested in software only (ARM bui
 
 ## Which key plays the kick
 
-MoonBass sets the kick's pitch from the key it is played with, as the original hardware does. **Key Range** (on **METAL+KEYS**) chooses which keys count, from the range's lowest key up; **Pitch Mode** chooses how far each key moves it. The default range is **C1-F3** (MIDI 36–65) with **Semitones**, so MIDI 36 plays the kick at its **Pitch** setting and each key above it plays a semitone higher.
+MoonBass can set the kick's pitch from the key it is played with, as the original hardware does. **Key Range** (on **METAL+KEYS**) chooses which keys count, from the range's lowest key up; **Pitch Mode** chooses how far each key moves it.
 
-A DriftOS PLUGIN track sends MIDI key 60 for a pad with no transposition. With the defaults, that key plays the kick **24 semitones (two octaves) above** its Pitch setting: a 50 Hz kick sounds at 200 Hz. Either:
+In this edition a new instance starts with Key Range at **All Keys**: every key plays the kick exactly as set. A DriftOS PLUGIN track sends MIDI key 60 for a pad with no transposition, so the pads play the kick at its **Pitch** setting. (The MPC edition starts on **C1-F3**, the range of its pads.)
 
-- set **Key Range** to **All Keys**: every key then plays the kick exactly as set, which suits a one-kick track; or
-- keep a key range and have the track send C1 (MIDI 36) for the kick as set, and higher keys for higher kicks.
+To play the kick from a keyboard, choose a range such as **C1-F3** (MIDI 36–65) with **Semitones**: MIDI 36 then plays the kick at its Pitch setting and each key above it a semitone higher. In that range key 60 plays **24 semitones (two octaves) above** Pitch, so a 50 Hz kick sounds at 200 Hz; have the track send C1 (MIDI 36) for the kick as set.
 
-Saved projects and presets keep their own Key Range, so check it after loading one.
+Presets and saved projects keep their own Key Range, so check it after loading one. The Default preset and seven others use All Keys; Bass Line uses C1-F3 and Pad Tunings C1-C2.
 
 ## Notes
 

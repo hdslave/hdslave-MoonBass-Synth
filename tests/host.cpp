@@ -460,7 +460,12 @@ void testParameters()
     CHECK (a.text ("Noise 2 Mask", 1) == "M01" && a.text ("Noise 2 Mask", 16) == "M16");
     CHECK (a.text ("CV 1 Amt", -128) == "-128" && a.text ("CV 1 Amt", 127) == "+127" && a.text ("CV 4 In", 5.0) == "5.00 V");
     CHECK (a.text ("LFO 2 Wave", 15) == "Pulse 12" && a.text ("LFO 1 Clock", 4) == "1/4" && a.text ("CV 2 Dest", 16) == "Accent");
-    CHECK (a.value ("Key Range") == 6.0 && a.text ("Key Range", 6) == "C1-F3" && a.text ("Key Range", 0) == "All Keys"
+#ifdef MOONBASS_SP16
+    constexpr double keyRangeDefault = 0.0; // the SP-16 edition starts on All Keys
+#else
+    constexpr double keyRangeDefault = 6.0;
+#endif
+    CHECK (a.value ("Key Range") == keyRangeDefault && a.text ("Key Range", 6) == "C1-F3" && a.text ("Key Range", 0) == "All Keys"
            && a.text ("Pitch Mode", 0) == "Linear");
     CHECK (a.valueOf ("Metal Noise 1", "Noise") == 1.0 && a.valueOf ("Noise 2 Mask", "M07") == 7.0 && a.valueOf ("LFO 1 Mode", "One Shot") == 2.0);
     CHECK_NEAR (a.valueOf ("Pitch", "175 Hz"), 1.0, 1e-5);
@@ -882,9 +887,15 @@ void testKeyRangeAndPitchMode()
 {
     const Settings base = clean ({ { "Pitch", 0.5623 } });
     auto with = [&] (Settings more, int key) { Settings s = base; s.insert (s.end(), more.begin(), more.end()); return kick (s, { { 0, key } }, 1.0); };
-    // Fresh instances use C1-F3 and play the lowest key at the base pitch.
+    // Fresh instances play C1 at the base pitch. The MPC edition starts on C1-F3, its pads' keys; the SP-16 edition
+    // on All Keys, so a DriftOS pad (key 60) plays the kick as set, not two octaves up.
     const auto c1 = with ({}, 36);
     CHECK (peak (with ({}, 65), 0, 4800) > 0.0f);
+#ifdef MOONBASS_SP16
+    CHECK (same (c1, with ({}, 60)) && same (c1, with ({}, 65)) && same (c1, with ({}, 20)));
+#else
+    CHECK (! same (c1, with ({}, 60)) && same (with ({ { "Key Range", 6 } }, 60), with ({}, 60)));
+#endif
     // Outside it (silent up to 0.1.8), the key of the same name an octave in.
     CHECK (same (with ({}, 35), with ({}, 47)) && same (with ({}, 66), with ({}, 54)));
     // All Keys: every key plays the kick as set.

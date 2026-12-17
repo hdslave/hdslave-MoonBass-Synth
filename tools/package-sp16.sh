@@ -1,7 +1,7 @@
 #!/bin/sh
 # The SP-16 stick ZIP: the unit build as Plugins/MoonBass.clap, and the SP-16 guide, its pictures and the licences in
 # PluginDocs/hdslave MoonBass-docs/. The sp16plugins packager checks the ARM ELF and the stick's layout.
-#   tools/package-sp16.sh <sp16plugins checkout> build/MoonBass-sp16.clap build/MoonBass-0.2.2-sp16.1.zip
+#   tools/package-sp16.sh <sp16plugins checkout> build/MoonBass-sp16.clap build/MoonBass-0.2.2-sp16.2.zip
 set -eu
 if [ "$#" -ne 3 ]; then
     echo "Usage: $0 <sp16plugins checkout> <unit .clap> <output.zip>" >&2

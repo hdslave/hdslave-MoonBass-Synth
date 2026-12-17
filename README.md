@@ -440,9 +440,11 @@ flags.
 
 ## Build for SP-16
 
-Version `0.2.2-sp16.1` is MoonBass for the Pioneer TORAIZ SP-16 under DriftOS, built from these same sources with
-`MOONBASS_SP16`. It keeps the CLAP id, every parameter (ids, ranges, choices and defaults), the presets and the state
-format, so a project or preset moves between the two. In place of Orbital Impact it draws a 780 × 285 page of its own
+Version `0.2.2-sp16.2` is MoonBass for the Pioneer TORAIZ SP-16 under DriftOS, built from these same sources with
+`MOONBASS_SP16`. It keeps the CLAP id, every parameter (ids, ranges and choices), the presets and the state format,
+so a project or preset moves between the two. One default differs: a new SP-16 instance starts with Key Range at All
+Keys (since sp16.2), so a DriftOS pad, which sends MIDI key 60, plays the kick as set; the MPC edition starts on C1-F3.
+In place of Orbital Impact it draws a 780 × 285 page of its own
 (`src/screen_sp16.h`) through `org.sixteen.screen/2`, with dirty rectangles, `request_redraw` and `clap.timer-support`
 only while something moves, and keeps `org.sixteen.screen/1` beside it for older hosts. `clap.remote-controls` lists
 seven six-knob pages that follow the page's tabs (`suggest_page`); Play, a button that springs back, is on none of them
@@ -460,7 +462,7 @@ MOONBASS_IMAGE=sp16-toolchain:gcc11-egl ./build.sh -j2 sp16-test sp16-preview
 ```
 
 ```sh
-tools/package-sp16.sh ~/src/sp16plugins build/MoonBass-sp16.clap build/MoonBass-0.2.2-sp16.1.zip
+tools/package-sp16.sh ~/src/sp16plugins build/MoonBass-sp16.clap build/MoonBass-0.2.2-sp16.2.zip
 ```
 
 - `make sp16` builds `build/MoonBass-sp16.clap`: 32-bit ARM, `-O3 -march=armv7-a -mtune=cortex-a9 -mfpu=neon
@@ -507,7 +509,7 @@ SPEC 6.6 discourages; it is kept for the MPC build's projects) and on the ZIP:
 cmake -S /sdk -B build/check-arm -DCMAKE_BUILD_TYPE=Release -DSP16PLUGINS_BUILD_TEMPLATE=OFF -DCMAKE_TOOLCHAIN_FILE=/sdk/template/cmake/sp16plugins-unit.cmake
 cmake --build build/check-arm --target sp16plugins-check -j2
 qemu-arm -cpu cortex-a9 -L /opt/sp16/sysroot build/check-arm/conformance/sp16plugins-check --unit -j 2 build/MoonBass-sp16.clap
-qemu-arm -cpu cortex-a9 -L /opt/sp16/sysroot build/check-arm/conformance/sp16plugins-check --zip build/MoonBass-0.2.2-sp16.1.zip
+qemu-arm -cpu cortex-a9 -L /opt/sp16/sysroot build/check-arm/conformance/sp16plugins-check --zip build/MoonBass-0.2.2-sp16.2.zip
 ```
 
 Cost on the SP-16, from `tools/bench-sp16.sh` (the bench's patches, `tests/bench.cpp`, at 44.1 kHz in 64-frame calls;
@@ -524,8 +526,8 @@ whose maths functions are soft-float; the unit's own may cost less. The block se
 (FPSCR.FZ) for its length and puts it back after, as the 64-bit build does with FPCR.
 
 The SP-16 page is drawn on the host's UI thread, never the audio one. A DriftOS PLUGIN track plays an untransposed pad
-at MIDI key 60, which with the default Key Range (C1-F3, Semitones) is two octaves above the Pitch setting; the
-[guide](docs/control-guides/sp16/README.md#which-key-plays-the-kick) says how to play the kick as set.
+at MIDI key 60. The SP-16 edition's default Key Range, All Keys, plays it as set; in C1-F3 with Semitones it would be two
+octaves above the Pitch setting ([guide](docs/control-guides/sp16/README.md#which-key-plays-the-kick)).
 
 ## Install
 
