@@ -1070,6 +1070,27 @@ void testConstantMaskAndChokePortChannel()
     CHECK (sendNote (CLAP_EVENT_NOTE_CHOKE, 1, 0, 36, 0.0) > 0.05f); // wrong port
     CHECK (sendNote (CLAP_EVENT_NOTE_CHOKE, -1, -1, 36, 0.0) == 0.0f); // wildcard matches
 }
+
+// A process call wired with nothing (no buffer struct, no channel pointers) is an error, never a crash.
+void testNullOutputs()
+{
+    Instance a;
+    Inputs in;
+    clap_process run {};
+    run.steady_time = -1, run.frames_count = 64, run.audio_outputs_count = 1;
+    run.in_events = &in.events, run.out_events = &a.out.events;
+    CHECK (a.p->process (a.p, &run) == CLAP_PROCESS_ERROR); // audio_outputs null
+    clap_audio_buffer buffer {};
+    buffer.channel_count = 2; // data32 null
+    run.audio_outputs = &buffer;
+    CHECK (a.p->process (a.p, &run) == CLAP_PROCESS_ERROR);
+    float* channels[2] = { nullptr, nullptr };
+    buffer.data32 = channels;
+    CHECK (a.p->process (a.p, &run) == CLAP_PROCESS_ERROR); // data32[0] null
+    float left[64] {};
+    channels[0] = left;
+    CHECK (a.p->process (a.p, &run) == CLAP_PROCESS_CONTINUE);
+}
 } // namespace
 
 int main (int argc, char** argv)
@@ -1106,6 +1127,7 @@ int main (int argc, char** argv)
     testTouchDownCancelHighlight();
     testResetActivateAndInactiveApply();
     testConstantMaskAndChokePortChannel();
+    testNullOutputs();
     entry->deinit();
     std::printf ("%d SP-16 checks, %d failed\n", checks, failures);
     return failures == 0 ? 0 : 1;

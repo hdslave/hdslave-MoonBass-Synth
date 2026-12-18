@@ -84,6 +84,10 @@ struct Plugin
     // release told again first in the next block or flush, a value after the call's own events. Only process and
     // flush touch it (never a load).
     uint64_t refusedReports = 0;
+    // Consecutive process/flush calls in which the host refused a kept report. After `reportPatience` of
+    // them the plug-in stops asking, so a permanently refusing host cannot keep it awake forever; the kept
+    // reports still ride the next host-initiated block or flush.
+    int reportRefusals = 0;
     bool active = false;
 #ifdef MOONBASS_SP16
     // The SP-16 page (screen_sp16.h) and what it uses of the host. All main thread, but the redraw flag (any thread)
@@ -211,8 +215,14 @@ bool tellHost (const clap_output_events* out, uint32_t time, clap_id id, double 
 
 // A report the host refused waits for its next block or flush: ask for one, since a host may not run a sleeping
 // instrument. Active, a block; not active, a flush. (hdslaveOS and Melodee take every event: this is for other hosts.)
-void askToReport (const Plugin& p)
+// Bounded: after `reportPatience` consecutive refusals the asking stops (the reports still ride the next
+// host-initiated call), mirroring Mystik's NOTE_END patience, so a refusing host cannot spin the wake loop.
+constexpr int reportPatience = 64;
+void askToReport (Plugin& p)
 {
+    if (p.reportRefusals >= reportPatience)
+        return;
+    ++p.reportRefusals;
     if (p.active)
     {
         if (p.host->request_process) p.host->request_process (p.host);
@@ -262,6 +272,8 @@ void report (Plugin& p, const clap_output_events* out, uint32_t time, int row, d
 [[gnu::cold, gnu::noinline]] void finishReports (Plugin& p, const clap_output_events* out, uint32_t time)
 {
     resendReports (p, out, time, ~buttonRows);
+    if (p.refusedReports == 0 && !p.outgoing.load (std::memory_order_relaxed))
+        p.reportRefusals = 0; // a call that left nothing refused ends the streak
     if (p.refusedReports && (out || p.active)) askToReport (p);
 }
 
@@ -971,7 +983,9 @@ clap_process_status pluginProcess (const clap_plugin* plugin, const clap_process
     auto& p = of (plugin);
     FlushDenormals flush;
     const uint32_t frames = process->frames_count;
-    if (process->audio_outputs_count < 1 || process->audio_outputs[0].channel_count < 1)
+    if (process->audio_outputs_count < 1 || process->audio_outputs == nullptr
+        || process->audio_outputs[0].channel_count < 1 || process->audio_outputs[0].data32 == nullptr
+        || process->audio_outputs[0].data32[0] == nullptr)
         return CLAP_PROCESS_ERROR;
 #ifdef MOONBASS_SP16
     process->audio_outputs[0].constant_mask = 0;
@@ -1289,6 +1303,7 @@ const clap_plugin_timer_support timerExtension16 { onTimer16 };
 
 const void* pluginExtension (const clap_plugin*, const char* id)
 {
+    if (id == nullptr) return nullptr;
 #ifdef MOONBASS_SP16
     if (std::strcmp (id, SIXTEEN_EXT_SCREEN) == 0) return &screen16Extension;
     if (std::strcmp (id, SIXTEEN_EXT_SCREEN_V1) == 0) return &screen16V1Extension;
@@ -1381,6 +1396,7 @@ bool entryInit (const char*) { return true; }
 void entryDeinit() {}
 const void* entryFactory (const char* id)
 {
+    if (id == nullptr) return nullptr;
     if (std::strcmp (id, CLAP_PLUGIN_FACTORY_ID) == 0) return &factory;
     if (std::strcmp (id, CLAP_PRESET_DISCOVERY_FACTORY_ID) == 0 || std::strcmp (id, CLAP_PRESET_DISCOVERY_FACTORY_ID_COMPAT) == 0)
         return &presetFactory;

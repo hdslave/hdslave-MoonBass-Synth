@@ -4,7 +4,7 @@ MoonBass is an analog-style kick drum: a falling pitch sweep, a click and noise 
 
 ![The KICK page: the moon, PLAY, six controls and the pitch and amp graphs](kick.png)
 
-Interface version **0.2.2-sp16.3**. It has been tested in software only (ARM build under an emulator). It has not yet been run on an SP-16, so touch response and audio load on the unit are untested.
+Interface version **0.2.2-sp16.4**. It has been tested in software only (ARM build under an emulator). It has not yet been run on an SP-16, so touch response and audio load on the unit are untested.
 
 ## Start playing
 
