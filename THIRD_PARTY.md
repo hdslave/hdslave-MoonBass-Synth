@@ -3,7 +3,7 @@
 MoonBass's own code and artwork are original to this repository. The borrowed pieces are:
 
 - **CLAP headers** (`third_party/clap/include/`): the C Lever Audio Plug-in API by Alexandre Bique, MIT
-  License. Licence text: [third_party/clap/LICENSE](third_party/clap/LICENSE).
+  License. Licence text: [third_party/clap/LICENSE](third_party/clap/LICENSE) (in the SP-16 ZIP: `licenses/MIT-CLAP.txt`).
 - **Departure Mono** by Helena Zhang: the interface glyphs in `src/ui/font.h` are taken from this font,
   under the SIL Open Font License 1.1. Licence text: [licenses/OFL-departure-mono.txt](licenses/OFL-departure-mono.txt).
 - **Melodee's plug-in screen header** (`src/melodee_screen.h`): copied from Melodee / hdslaveOS, MIT

@@ -440,7 +440,7 @@ flags.
 
 ## Build for SP-16
 
-Version `0.2.2-sp16.2` is MoonBass for the Pioneer TORAIZ SP-16 under DriftOS, built from these same sources with
+Version `0.2.2-sp16.3` is MoonBass for the Pioneer TORAIZ SP-16 under DriftOS, built from these same sources with
 `MOONBASS_SP16`. It keeps the CLAP id, every parameter (ids, ranges and choices), the presets and the state format,
 so a project or preset moves between the two. One default differs: a new SP-16 instance starts with Key Range at All
 Keys (since sp16.2), so a DriftOS pad, which sends MIDI key 60, plays the kick as set; the MPC edition starts on C1-F3.
@@ -462,7 +462,7 @@ MOONBASS_IMAGE=sp16-toolchain:gcc11-egl ./build.sh -j2 sp16-test sp16-preview
 ```
 
 ```sh
-tools/package-sp16.sh ~/src/sp16plugins build/MoonBass-sp16.clap build/MoonBass-0.2.2-sp16.2.zip
+tools/package-sp16.sh ~/src/sp16plugins build/MoonBass-sp16.clap build/MoonBass-0.2.2-sp16.3.zip
 ```
 
 - `make sp16` builds `build/MoonBass-sp16.clap`: 32-bit ARM, `-O3 -march=armv7-a -mtune=cortex-a9 -mfpu=neon
@@ -471,7 +471,7 @@ tools/package-sp16.sh ~/src/sp16plugins build/MoonBass-sp16.clap build/MoonBass-
 - `make sp16-preview` builds an arm64 Linux copy of the SP-16 edition for DriftOS's Mac preview,
   `build/preview/data/driftos/Plugins/MoonBass.clap`.
 - `make sp16-test` runs `sp16-check-glibc`, then under qemu-arm as a Cortex-A9: the host tests (`tests/host.cpp`, about
-  879,700 checks), the engine checks (`tests/unit.cpp`), the SP-16 page and its glue (`tests/sp16.cpp`, about 9,800
+  880,800 checks), the engine checks (`tests/unit.cpp`), the SP-16 page and its glue (`tests/sp16.cpp`, about 11,000
   checks) and the ARM build's own fingerprint, `tests/fingerprint-sp16.txt` (the same 64 scenarios). GCC 11 for ARMv7
   gives other bits than the MPC's build, so none of its hashes matches `tests/fingerprint.txt`; within the ARM build,
   blocks of 1, 37 and 4096 frames give the same output to the bit. After a change meant to change the sound,
@@ -502,14 +502,14 @@ loses an edit; no redraw on a hit; a push that plays nothing; one rectangle a pi
 captures to `build/sp16/page-*.png`.
 
 The independent checker from sp16plugins, built for ARM in the same image with the SDK at `/sdk` and this repository at
-`/work`, passes on the unit build (41 passed, 0 failed, 2 skipped, 1 warning: Play is a momentary parameter, which
+`/work`, passes on the unit build (42 passed, 0 failed, 2 skipped, 1 warning: Play is a momentary parameter, which
 SPEC 6.6 discourages; it is kept for the MPC build's projects) and on the ZIP:
 
 ```sh
 cmake -S /sdk -B build/check-arm -DCMAKE_BUILD_TYPE=Release -DSP16PLUGINS_BUILD_TEMPLATE=OFF -DCMAKE_TOOLCHAIN_FILE=/sdk/template/cmake/sp16plugins-unit.cmake
 cmake --build build/check-arm --target sp16plugins-check -j2
 qemu-arm -cpu cortex-a9 -L /opt/sp16/sysroot build/check-arm/conformance/sp16plugins-check --unit -j 2 build/MoonBass-sp16.clap
-qemu-arm -cpu cortex-a9 -L /opt/sp16/sysroot build/check-arm/conformance/sp16plugins-check --zip build/MoonBass-0.2.2-sp16.2.zip
+qemu-arm -cpu cortex-a9 -L /opt/sp16/sysroot build/check-arm/conformance/sp16plugins-check --zip build/MoonBass-0.2.2-sp16.3.zip
 ```
 
 Cost on the SP-16, from `tools/bench-sp16.sh` (the bench's patches, `tests/bench.cpp`, at 44.1 kHz in 64-frame calls;
@@ -517,9 +517,9 @@ guest instructions of each process call under qemu-arm as a Cortex-A9, counted b
 
 | Case | Average a call | Most in one call |
 |---|---|---|
-| Everything busy (a hit every 13 ms with the longest gate: both metal noises, both LFOs, Harmonics, Compression) | about 149,000 | about 162,000 |
-| The default kick on every beat at 120 BPM | about 36,000 | about 74,000 |
-| Stopped | about 560 | about 1,700 |
+| Everything busy (a hit every 13 ms with the longest gate: both metal noises, both LFOs, Harmonics, Compression) | about 47,300 | about 55,300 |
+| The default kick on every beat at 120 BPM | about 13,500 | about 46,500 |
+| Stopped | about 586 | about 600 |
 
 These are counts of instructions in an emulator, not times on a unit. They run against the toolchain's C library,
 whose maths functions are soft-float; the unit's own may cost less. The block sets the Cortex-A9's flush-to-zero

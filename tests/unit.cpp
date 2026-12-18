@@ -48,11 +48,69 @@ void testMetalNoise()
         CHECK (varied);
     }
 }
+
+#if defined(__arm__) && defined(MOONBASS_SP16)
+void testVfpMathParity()
+{
+    uint32_t saved;
+    asm volatile ("vmrs %0, fpscr" : "=r"(saved));
+    const float samples[] = {
+        0.0f, -0.0f, 0.25f, -0.25f, 0.5f, -0.5f, 0.75f, -0.75f,
+        1.0f, -1.0f, 1.5f, -1.5f, 2.5f, -2.5f, 3.5f, -3.5f,
+        12.3f, -12.3f, 29.9f, -29.9f, 125.5f, -125.5f, 126.0f, -126.0f,
+        499.0f, 498.5f, 499.5f, 8388607.5f, -8388607.5f, 8388608.0f, -8388608.0f,
+        2147483520.0f, -2147483648.0f, 1e-6f, -1e-6f
+    };
+    auto refExp2 = [] (float x) {
+        const float xi = std::rint (x), f = x - xi;
+        const float p = 1.0f + f * (0.69314718f + f * (0.24022651f + f * (0.05550411f + f * (0.00961813f + f * 0.00133336f))));
+        const int32_t bits = ((int32_t) xi + 127) << 23;
+        float scale;
+        std::memcpy (&scale, &bits, sizeof (scale));
+        return p * scale;
+    };
+    for (uint32_t fz : { 0u, 1u << 24 })
+    {
+        for (uint32_t rmode = 0; rmode < 4; ++rmode)
+        {
+            const uint32_t fpscr = (saved & ~((3u << 22) | (1u << 24))) | (rmode << 22) | fz;
+            asm volatile ("vmsr fpscr, %0" ::"r"(fpscr) : "memory");
+            for (float xs : samples)
+            {
+                volatile float vx = xs;
+                const float x = vx;
+                const float r1 = rintVfp (x);
+                const float r2 = rmode == 0 ? std::rint (x) : (rmode == 1 ? std::ceil (x) : (rmode == 2 ? std::floor (x) : std::trunc (x)));
+                uint32_t b1, b2;
+                std::memcpy (&b1, &r1, 4);
+                std::memcpy (&b2, &r2, 4);
+                CHECK (b1 == b2);
+                if (std::fabs (x) < 2147483648.0f)
+                {
+                    const long l2 = rmode == 0 ? std::lrint (x) : (long) r2;
+                    CHECK (lrintVfp (x) == l2);
+                }
+                if (rmode == 0 && std::fabs (x) <= 30.0f)
+                {
+                    const float e1 = exp2Fast (x), e2 = refExp2 (x);
+                    std::memcpy (&b1, &e1, 4);
+                    std::memcpy (&b2, &e2, 4);
+                    CHECK (b1 == b2);
+                }
+            }
+        }
+    }
+    asm volatile ("vmsr fpscr, %0" ::"r"(saved) : "memory");
+}
+#endif
 } // namespace
 
 int main()
 {
     testMetalNoise();
+#if defined(__arm__) && defined(MOONBASS_SP16)
+    testVfpMathParity();
+#endif
     std::printf ("%d unit checks, %d failed\n", checks, failures);
     return failures == 0 ? 0 : 1;
 }

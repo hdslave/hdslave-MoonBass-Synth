@@ -25,18 +25,77 @@ namespace moonbass
 // --- Fast math ------------------------------------------------------------------------------------------------
 
 // Two branch-free instructions (fmaxnm, fminnm); a NaN comes out as `lo`.
-inline float clampf (float x, float lo, float hi) { return std::fmin (std::fmax (x, lo), hi); }
+inline float clampf (float x, float lo, float hi)
+{
+#if defined(__arm__) && defined(MOONBASS_SP16)
+    const float y = (x > lo) ? x : lo;
+    return (y < hi) ? y : hi;
+#else
+    return std::fmin (std::fmax (x, lo), hi);
+#endif
+}
+
+#if defined(__arm__) && defined(MOONBASS_SP16)
+inline float rintVfp (float x)
+{
+    if (std::fabs (x) < 8388608.0f)
+    {
+        float raw;
+        asm ("vcvtr.s32.f32 %0, %1" : "=t"(raw) : "t"(x));
+        int32_t i;
+        std::memcpy (&i, &raw, sizeof (i));
+        return i == 0 ? std::copysign (0.0f, x) : (float) i;
+    }
+    return std::rint (x);
+}
+
+inline long lrintVfp (float x)
+{
+    if (std::fabs (x) < 2147483648.0f)
+    {
+        float raw;
+        asm ("vcvtr.s32.f32 %0, %1" : "=t"(raw) : "t"(x));
+        int32_t i;
+        std::memcpy (&i, &raw, sizeof (i));
+        return (long) i;
+    }
+    return std::lrint (x);
+}
+#endif
 
 // 2^x to about 3e-6 relative (0.005 cent): the integer part by rounding, so the polynomial only spans [-0.5, 0.5].
 // For pitch and the EQ's cutoff, whose octaves stay within [-30, 30]; envelope rates use exp.
 inline float exp2Fast (float x)
 {
+#if defined(__arm__) && defined(MOONBASS_SP16)
+    int32_t k;
+    float xi;
+    if (__builtin_expect (std::fabs (x) < 126.0f, 1))
+    {
+        float raw;
+        asm ("vcvtr.s32.f32 %0, %1" : "=t"(raw) : "t"(x));
+        std::memcpy (&k, &raw, sizeof (k));
+        xi = (float) k;
+    }
+    else
+    {
+        xi = std::rint (x);
+        k = (int32_t) xi;
+    }
+    const float f = x - xi;
+    const float p = 1.0f + f * (0.69314718f + f * (0.24022651f + f * (0.05550411f + f * (0.00961813f + f * 0.00133336f))));
+    const int32_t bits = (k + 127) << 23;
+    float scale;
+    std::memcpy (&scale, &bits, sizeof (scale));
+    return p * scale;
+#else
     const float xi = std::rint (x), f = x - xi;
     const float p = 1.0f + f * (0.69314718f + f * (0.24022651f + f * (0.05550411f + f * (0.00961813f + f * 0.00133336f))));
     const int32_t bits = ((int32_t) xi + 127) << 23;
     float scale;
     std::memcpy (&scale, &bits, sizeof (scale));
     return p * scale;
+#endif
 }
 
 // tanh, rational, exact at 0 and +-3 where it reaches +-1 and holds: bounded, smooth, cheap.
@@ -64,7 +123,29 @@ inline float onePoleGain (float x)
     return top / (15.0f - 6.0f * x2 + top);
 }
 
-inline int parity (uint32_t x) { return __builtin_parity (x); }
+inline int parity (uint32_t x)
+{
+#if defined(__arm__) && defined(MOONBASS_SP16)
+    x ^= x >> 16;
+    x ^= x >> 8;
+    x ^= x >> 4;
+    return (int) ((0x6996u >> (x & 15u)) & 1u);
+#else
+    return __builtin_parity (x);
+#endif
+}
+
+#if defined(__arm__) && defined(MOONBASS_SP16)
+inline float fmaNeg09 (float squeeze, float c)
+{
+    const double d = (double) (-0.9f) * (double) squeeze + (double) c;
+    uint64_t dbits;
+    std::memcpy (&dbits, &d, sizeof (dbits));
+    if (__builtin_expect ((uint32_t) (dbits & 0x1fffffffu) == 0x10000000u, 0))
+        return std::fma (-0.9f, squeeze, c);
+    return (float) d;
+}
+#endif
 
 // --- LFO ------------------------------------------------------------------------------------------------------------
 // Its place is a function of the time (frames since prepare): the phase it had at an anchor plus the frames since
@@ -81,10 +162,25 @@ struct Lfo
 
     double phaseAt (int64_t t) const
     {
+#if defined(__arm__) && defined(MOONBASS_SP16)
+        double df = 0.0;
+        if (t > t0)
+        {
+            const uint64_t d = (uint64_t) (t - t0);
+            df = d <= 0x7fffffffu ? (double) (int32_t) d : (double) d;
+        }
+        const double p = phase0 + df * inc;
+        if (once)
+            return p < 1.0 ? p : 1.0;
+        if (p >= 0.0 && p < 2147483648.0)
+            return p - (double) (int32_t) p;
+        return p - std::floor (p);
+#else
         const double p = phase0 + (double) std::max<int64_t> (t - t0, 0) * inc;
         if (once)
             return p < 1.0 ? p : 1.0;
         return p - std::floor (p);
+#endif
     }
     void anchor (int64_t t, double phase) { phase0 = phase, t0 = t; }
     void setRate (int64_t t, double newInc)
@@ -321,10 +417,18 @@ public:
         bpm = 120.0;
         lastClock[0] = lastClock[1] = lastMode[0] = lastMode[1] = -1;
         eqForValid = false; // the rate may have changed, so the memoised EQ gain no longer holds
+#if defined(__arm__) && defined(MOONBASS_SP16)
+        compForValid = false;
+        gateForValid = false;
+        decayForValid = false;
+#endif
         dirty = true;
         retarget();
         for (int i = 0; i < smoothed; ++i)
             smooth[i] = target[i];
+#if defined(__arm__) && defined(MOONBASS_SP16)
+        updateComp();
+#endif
         moving = false;
         for (int i = 0; i < 2; ++i)
             if (knob[lfoId (i, lfoModeOf)] >= 1.5f) // a One Shot that has not been started holds its end
@@ -356,6 +460,9 @@ public:
             smooth[k] = target[k];
         moving = false;
         updateEq();
+#if defined(__arm__) && defined(MOONBASS_SP16)
+        updateComp();
+#endif
     }
 
     // All sound off (MIDI CC 120, or a choke): the kick stops on this frame (a hit after it on the frame plays).
@@ -366,9 +473,28 @@ public:
         gateLeft = 0;
         hitFrame = -1;
         hitNoteId = -1;
+#ifdef MOONBASS_SP16
+        hitChannel = hitPort = -1;
+#endif
     }
     // A choke stops the hit its key played (key -1: whatever plays). A choke carrying a note id (hosts other
     // than Melodee send them) stops only the hit that id played.
+#ifdef MOONBASS_SP16
+    void choke (int key, int noteId = -1, int channel = -1, int port = -1)
+    {
+        if ((port >= 0 && hitPort >= 0 && port != hitPort)
+            || (channel >= 0 && hitChannel >= 0 && channel != hitChannel))
+            return;
+        if (noteId >= 0)
+        {
+            if (noteId == hitNoteId)
+                silence();
+            return;
+        }
+        if (key < 0 || key == hitKey)
+            silence();
+    }
+#else
     void choke (int key, int noteId = -1)
     {
         if (noteId >= 0)
@@ -380,11 +506,16 @@ public:
         if (key < 0 || key == hitKey)
             silence();
     }
+#endif
 
     // A MIDI note: the pitch counted from the Key Range's lowest key. A key outside the range (silent up to 0.1.8)
     // plays the key of its name inside the range, the nearest octave in (C1, a range of one key: C1), so a pad bank
     // (the drum map's - / +) is never silent; a key inside it plays as it always has.
+#ifdef MOONBASS_SP16
+    void note (int key, float velocity, int noteId = -1, int channel = -1, int port = -1)
+#else
     void note (int key, float velocity, int noteId = -1)
+#endif
     {
         const int split = std::min (std::max ((int) knob[ParamId::splitMode], 0), 6);
         const KeyRange range = splitRanges[split];
@@ -396,7 +527,11 @@ public:
             n = span < 12 ? 0 : n - 12 * ((n - span + 11) / 12);
         const float octaves = knob[ParamId::pitchMode] >= 0.5f ? (float) n / 12.0f
                                                                 : std::log2 (1.0f + (float) n * linearKeyStep); // a semitone at the bottom, then equal Hz
+#ifdef MOONBASS_SP16
+        trigger (clampf (velocity, 0.0f, 1.0f), octaves, key, noteId, channel, port);
+#else
         trigger (clampf (velocity, 0.0f, 1.0f), octaves, key, noteId);
+#endif
     }
 
     // The host's transport for the block about to play: where the song is (beats) and its tempo. The LFOs whose
@@ -437,6 +572,7 @@ public:
 
     void render (float* left, float* right, uint32_t frames)
     {
+#if defined(__arm__) && defined(MOONBASS_SP16)
         uint32_t i = 0;
         while (i < frames)
         {
@@ -449,6 +585,64 @@ public:
                     smooth[k] = target[k];
                 moving = false;
                 updateEq();
+                updateComp();
+                const uint32_t n = frames - i;
+                std::memset (left + i, 0, sizeof (float) * n);
+                if (right)
+                    std::memset (right + i, 0, sizeof (float) * n);
+                now += n;
+                return;
+            }
+            if ((now & 7) == 0) // every 8 frames of the time (not of the block), whatever the block size
+            {
+                if (dirty)
+                    retarget();
+                if (moving)
+                {
+                    float far = 0.0f;
+                    for (int k = 0; k < smoothed; ++k)
+                    {
+                        smooth[k] += (target[k] - smooth[k]) * 0.25f;
+                        far = std::max (far, std::fabs (target[k] - smooth[k]));
+                    }
+                    if (far < 1.0e-5f)
+                    {
+                        for (int k = 0; k < smoothed; ++k)
+                            smooth[k] = target[k];
+                        moving = false;
+                    }
+                    updateEq();
+                    updateComp();
+                }
+            }
+            const uint32_t chunk = std::min (frames - i, 8u - (uint32_t) (now & 7u));
+            const uint32_t end = i + chunk;
+            do
+            {
+                const float y = voice();
+                left[i] = y;
+                if (right)
+                    right[i] = y;
+                ++i;
+                ++now;
+            } while (i < end && sounding);
+        }
+#else
+        uint32_t i = 0;
+        while (i < frames)
+        {
+            if (! sounding)
+            {
+                // Nothing sounds: the rest of this run is silence. The knobs need no easing while nothing plays.
+                if (dirty)
+                    retarget();
+                for (int k = 0; k < smoothed; ++k)
+                    smooth[k] = target[k];
+                moving = false;
+                updateEq();
+#if defined(__arm__) && defined(MOONBASS_SP16)
+                updateComp();
+#endif
                 const uint32_t n = frames - i;
                 std::memset (left + i, 0, sizeof (float) * n);
                 if (right)
@@ -476,6 +670,9 @@ public:
                         moving = false;
                     }
                     updateEq(); // only the eased EQ moves it
+#if defined(__arm__) && defined(MOONBASS_SP16)
+                    updateComp();
+#endif
                 }
             }
             const float y = voice();
@@ -485,6 +682,7 @@ public:
             ++i;
             ++now;
         }
+#endif
     }
 
     uint32_t hitCount() const { return hits; }
@@ -509,6 +707,17 @@ private:
         eqForValid = true, eqForBits = bits;
         eqGain = onePoleGain (std::min (exp2Fast (eqSpanOctaves * smooth[eqKnobS]) * eqOpenHz, 0.4f * (float) rate) * 3.14159265f * invRate);
     }
+#if defined(__arm__) && defined(MOONBASS_SP16)
+    void updateComp()
+    {
+        uint32_t bits;
+        std::memcpy (&bits, &smooth[compressionS], sizeof (bits));
+        if (compForValid && bits == compForBits)
+            return;
+        compForValid = true, compForBits = bits;
+        compDenom = std::fma (-0.9f, smooth[compressionS], 1.0f);
+    }
+#endif
 
     // The CV inputs, summed into each destination: CV n In (0-5 V) times CV n Amt (-128..127, over 128), so 5 V at
     // +127 adds nearly the whole of the destination's range.
@@ -598,14 +807,35 @@ private:
     // A hit, from a note (its key) or Play (-1). Two on one frame (pads struck together, a pad over the sequence: a
     // host may give all of a block's notes its first frame) are one hit: the louder plays as if the other had not come,
     // its key, pitch, gate and level with it (equal, the later); nothing of the softer is taken.
+#ifdef MOONBASS_SP16
+    void trigger (float velocity, float keyOctaves, int key, int noteId, int channel = -1, int port = -1)
+#else
     void trigger (float velocity, float keyOctaves, int key, int noteId)
+#endif
     {
+#if defined(__arm__) && defined(MOONBASS_SP16)
+        uint32_t gbits;
+        std::memcpy (&gbits, &knob[ParamId::gateTime], sizeof (gbits));
+        if (! gateForValid || gbits != gateForBits)
+        {
+            gateForValid = true, gateForBits = gbits;
+            memoGateMs = gateMs (knob[ParamId::gateTime]);
+            memoGateCharge = 0.6f + 0.4f * (1.0f - std::exp (-memoGateMs / 2.0f));
+        }
+        const float ms = memoGateMs;
+        const float charge = memoGateCharge;
+#else
         const float ms = gateMs (knob[ParamId::gateTime]);
+#endif
         if (now == hitFrame)
         {
             if (dirty)
                 sumCvs(); // the Accent CV as it is now (retarget() works it out again)
+#if defined(__arm__) && defined(MOONBASS_SP16)
+            if (strengthOf (velocity) * charge < hitLevel)
+#else
             if (levelOf (velocity, ms) < hitLevel)
+#endif
                 return;
             for (int i = 0; i < 2; ++i) // the LFOs as the hit it replaces found them: this one retriggers its own
                 if (retriggered & (1u << i))
@@ -617,18 +847,45 @@ private:
             retarget();
         hitKey = key;
         hitNoteId = noteId;
+#ifdef MOONBASS_SP16
+        hitChannel = channel;
+        hitPort = port;
+#endif
         // What the hit takes as it is now.
         hitTune = withCv (ParamId::tune, CvDest::tune) * tuneOctavesMax;
+#if defined(__arm__) && defined(MOONBASS_SP16)
+        const float dec = withCv (ParamId::decay, CvDest::decay);
+        uint32_t dbits;
+        std::memcpy (&dbits, &dec, sizeof (dbits));
+        if (! decayForValid || dbits != decayForBits)
+        {
+            decayForValid = true, decayForBits = dbits;
+            memoVcaFall = std::exp (-ln1000 / (decaySeconds (dec) * (float) rate));
+        }
+        vcaFall = memoVcaFall;
+#else
         vcaFall = std::exp (-ln1000 / (decaySeconds (withCv (ParamId::decay, CvDest::decay)) * (float) rate));
+#endif
         hitPulse = withCv (ParamId::pulse, CvDest::pulse);
         hitNoise = withCv (ParamId::noise, CvDest::noise);
         hitAttack = withCv (ParamId::attack, CvDest::attack);
+#if defined(__arm__) && defined(MOONBASS_SP16)
+        metal1 = (int) lrintVfp (clampf (knob[ParamId::metalNoise1] + cv[CvDest::metal1] * (float) metalPatterns, 0.0f, (float) metalPatterns));
+        const int metal2 = (int) lrintVfp (clampf (knob[ParamId::metalNoise2] + cv[CvDest::metal2] * (float) metalPatterns, 0.0f, (float) metalPatterns));
+#else
         metal1 = (int) std::lrint (clampf (knob[ParamId::metalNoise1] + cv[CvDest::metal1] * (float) metalPatterns, 0.0f, (float) metalPatterns));
         const int metal2 = (int) std::lrint (clampf (knob[ParamId::metalNoise2] + cv[CvDest::metal2] * (float) metalPatterns, 0.0f, (float) metalPatterns));
+#endif
         metal2Bits = MetalNoise::selection (metal2, (int) clampf (knob[ParamId::noise2Mask], 1.0f, 16.0f));
         gateLeft = std::max<int32_t> (1, (int32_t) std::lrint (ms * 0.001 * rate));
+#if defined(__arm__) && defined(MOONBASS_SP16)
+        const float str = strengthOf (velocity);
+        hitLevel = str * charge;
+        hitStrength = str;
+#else
         hitLevel = levelOf (velocity, ms);
         hitStrength = strengthOf (velocity);
+#endif
         keyOct = keyOctaves;
 
         phase = 0.0f;
@@ -648,6 +905,9 @@ private:
                 smooth[k] = target[k];
             moving = false;
             updateEq();
+#if defined(__arm__) && defined(MOONBASS_SP16)
+            updateComp();
+#endif
         }
     }
 
@@ -695,7 +955,11 @@ private:
         const float squeeze = smooth[compressionS];
         float amp = vcaEnv;
         if (squeeze != 0.0f)
+#if defined(__arm__) && defined(MOONBASS_SP16)
+            amp = fmaNeg09 (squeeze, vcaEnv) / compDenom;
+#else
             amp = std::fma (-0.9f, squeeze, vcaEnv) / std::fma (-0.9f, squeeze, 1.0f);
+#endif
         if (amp <= 3.0e-5f)
             amp = 0.0f, vcaEnv = 0.0f;
         float y = body * amp * hitLevel;
@@ -706,7 +970,11 @@ private:
             gate += ((gateOpen ? 1.0f : 0.0f) - gate) * gateRise;
             coupling += (gate - coupling) * couplingHp;
             const int n1 = lfoMetal != 0.0f && metal1 >= 1
+#if defined(__arm__) && defined(MOONBASS_SP16)
+                               ? (int) lrintVfp (clampf ((float) metal1 + lfoMetal * lfoMetalPatterns, 1.0f, (float) metalPatterns))
+#else
                                ? (int) std::lrint (clampf ((float) metal1 + lfoMetal * lfoMetalPatterns, 1.0f, (float) metalPatterns))
+#endif
                                : metal1;
             const float noise = metal.next (n1, metal2Bits);
             y += hitAttack * (hitPulse * (gate - coupling) + hitNoise * noise * gate) * hitLevel;
@@ -736,6 +1004,14 @@ private:
     float eqGain = 0.5f;
     uint32_t eqForBits = 0; // the eased EQ knob's bits eqGain was worked out for (updateEq's memo)
     bool eqForValid = false;
+#if defined(__arm__) && defined(MOONBASS_SP16)
+    float compDenom = 1.0f;
+    uint32_t compForBits = 0;
+    bool compForValid = false;
+    float memoGateMs = 0.0f, memoGateCharge = 0.0f, memoVcaFall = 0.0f;
+    uint32_t gateForBits = 0, decayForBits = 0;
+    bool gateForValid = false, decayForValid = false;
+#endif
     bool dirty = true, moving = false;
 
     // The hit.
@@ -745,6 +1021,9 @@ private:
     uint32_t metal2Bits = 0;
     int hitKey = -1; // the key that played the hit (-1: Play), for a choke
     int hitNoteId = -1; // its note id where the host sends one (-1: none), for a choke carrying an id
+#ifdef MOONBASS_SP16
+    int hitChannel = -1, hitPort = -1;
+#endif
     int32_t gateLeft = 0;
     int64_t hitFrame = -1;       // the frame the hit started on (-1: none since a silence), for another on it
     bool hitWasSilent = false;   // nothing sounded before it

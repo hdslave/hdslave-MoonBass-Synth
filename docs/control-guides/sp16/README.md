@@ -4,7 +4,7 @@ MoonBass is an analog-style kick drum: a falling pitch sweep, a click and noise 
 
 ![The KICK page: the moon, PLAY, six controls and the pitch and amp graphs](kick.png)
 
-Interface version **0.2.2-sp16.2**. It has been tested in software only (ARM build under an emulator). It has not yet been run on an SP-16, so touch response and audio load on the unit are untested.
+Interface version **0.2.2-sp16.3**. It has been tested in software only (ARM build under an emulator). It has not yet been run on an SP-16, so touch response and audio load on the unit are untested.
 
 ## Start playing
 
@@ -22,7 +22,7 @@ Interface version **0.2.2-sp16.2**. It has been tested in software only (ARM bui
 | Tabs (top right) | **KICK**, **TONE**, **METAL+KEYS**, **LFO 1**, **LFO 2**, **CV 1-2** and **CV 3-4**. Tap one to show its six controls. The six encoders follow the tab. |
 | Cards K1–K6 | The six controls of the tab: **K1–K3** on the top row, **K4–K6** below, the same order as the encoders. Each card shows the name, the value and a bar for where the value sits in its range. |
 | **PITCH** graph | The first 100 ms of the pitch sweep, from **Tune**, **Pitch** and any CV routed to them. |
-| **AMP** graph | The first 400 ms of the level: **Gate Time**, then **Decay** and **Compression**. |
+| **AMP** graph | The level over 400, 1000 or 2100 ms (auto-scaled to **Gate Time** + **Decay**), including **Compression**. |
 
 ## Touch and the selector
 

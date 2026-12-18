@@ -526,7 +526,8 @@ void testTapsAndMarks()
     a.drain();
     CHECK (a.get (range) == infoOf (a, range).max_value);
     a.tap (cardX (3), cardY (3));
-    CHECK (a.get (range) == infoOf (a, range).min_value && balanced (a.drain()));
+    const auto wrapped = a.drain();
+    CHECK (a.get (range) == infoOf (a, range).min_value && balanced (wrapped));
     renderChecked (a, s, "taps");
 }
 
@@ -827,6 +828,248 @@ void testRedraws()
     }
     hostLog.offerTimer = true;
 }
+
+// 1. Audio thread owns active SP-16 edits; heldValue is not overwritten by host automation; choice tap uses live value;
+// dragging back to start before a block still queues startValue.
+void testHostScreenSyncAndHeldValue()
+{
+    // Active edit does not mutate p.values[] before process() drains queue16.
+    {
+        Instance a;
+        a.open();
+        const clap_id pitch = a.page (0)[1];
+        const double p0 = a.get (pitch);
+        CHECK (drag (a, 1, 40, 3, false, false));
+        CHECK (a.get (pitch) == p0);
+        const auto told = a.drain();
+        CHECK (! told.empty() && a.get (pitch) > p0);
+        a.touch (SIXTEEN_TOUCH_UP, cardX (1), cardY (1) - 40);
+        a.drain();
+    }
+    // Drag away and back to start without a block in between still ends at startValue.
+    {
+        Instance a;
+        a.open();
+        const clap_id pitch = a.page (0)[1];
+        const double p0 = a.get (pitch);
+        const int x = cardX (1), y = cardY (1);
+        CHECK (a.touch (SIXTEEN_TOUCH_DOWN, x, y));
+        CHECK (a.touch (SIXTEEN_TOUCH_MOVE, x, y - 50));
+        CHECK (a.touch (SIXTEEN_TOUCH_MOVE, x, y));
+        CHECK (a.touch (SIXTEEN_TOUCH_UP, x, y));
+        const auto told = a.drain();
+        CHECK (balanced (told) && a.get (pitch) == p0);
+    }
+    // Queue full (valueHeld) + host automation on the same parameter: endGesture16 sends heldValue, not host's value.
+    {
+        Instance a;
+        a.open();
+        const clap_id pitch = a.page (0)[1];
+        const int x = cardX (1), y = cardY (1);
+        a.touch (SIXTEEN_TOUCH_DOWN, x, y);
+        for (int i = 0; i < 400; ++i) a.touch (SIXTEEN_TOUCH_MOVE, x, y - 20 - (i % 80));
+        a.out.room = 0;
+        a.block ({}, { { pitch, (double) 0.05f } });
+        CHECK (a.get (pitch) == (double) 0.05f);
+        a.touch (SIXTEEN_TOUCH_UP, x, y - 60);
+        a.out.room = -1;
+        const auto told = a.drain();
+        CHECK (balanced (told) && told.size() >= 3 && told.back().type == CLAP_EVENT_PARAM_GESTURE_END);
+        const double sentBeforeEnd = told[told.size() - 2].value;
+        CHECK (told[told.size() - 2].type == CLAP_EVENT_PARAM_VALUE);
+        CHECK (sentBeforeEnd > 0.56 && a.get (pitch) == sentBeforeEnd);
+    }
+    // Choice tap reads live values[touchRow], not stale startValue.
+    {
+        Instance a;
+        a.open();
+        a.toPage (3);
+        const clap_id wave = a.page (3)[0];
+        const int x = cardX (0), y = cardY (0);
+        CHECK (a.touch (SIXTEEN_TOUCH_DOWN, x, y));
+        a.block ({}, { { wave, 5.0 } });
+        CHECK (a.get (wave) == 5.0);
+        CHECK (a.touch (SIXTEEN_TOUCH_UP, x, y));
+        const auto told = a.drain();
+        CHECK (balanced (told) && a.get (wave) == 6.0);
+    }
+}
+
+// 2. Overflow edits wait until queue16 finishes draining, including on the same parameter.
+void testOverflowOrdering()
+{
+    {
+        Instance a;
+        a.open();
+        const clap_id pitch = a.page (0)[1];
+        const int x = cardX (1), y = cardY (1);
+        a.touch (SIXTEEN_TOUCH_DOWN, x, y);
+        for (int i = 0; i < 400; ++i) a.touch (SIXTEEN_TOUCH_MOVE, x, y - 20 - (i % 80));
+        a.touch (SIXTEEN_TOUCH_UP, x, y - 60);
+        a.toPage (2);
+        const clap_id range = a.page (2)[3];
+        a.tap (cardX (3), cardY (3)); // overflows queue16 (now full at 256)
+        std::vector<Told> all;
+        for (int b = 0; b < 40; ++b)
+        {
+            a.out.room = 8;
+            a.block();
+        }
+        all = a.out.list;
+        CHECK (balanced (all, false));
+        int pitchEnd = -1, rangeVal = -1;
+        for (int i = 0; i < (int) all.size(); ++i)
+        {
+            if (all[i].id == pitch && all[i].type == CLAP_EVENT_PARAM_GESTURE_END) pitchEnd = i;
+            if (all[i].id == range && all[i].type == CLAP_EVENT_PARAM_VALUE) rangeVal = i;
+        }
+        CHECK (pitchEnd >= 0 && rangeVal > pitchEnd);
+    }
+    // Same-parameter overflow: older queue16 values drain before the newer overflow value.
+    {
+        Instance a;
+        a.open();
+        const clap_id pitch = a.page (0)[1];
+        const int x = cardX (1), y = cardY (1);
+        a.touch (SIXTEEN_TOUCH_DOWN, x, y);
+        for (int i = 0; i < 400; ++i) a.touch (SIXTEEN_TOUCH_MOVE, x, y - 20 - (i % 80));
+        a.touch (SIXTEEN_TOUCH_UP, x, y - 60);
+        // Queue is full (256); start another drag on Pitch -> gestureSent == false, so its move overflows.
+        a.touch (SIXTEEN_TOUCH_DOWN, x, y);
+        a.touch (SIXTEEN_TOUCH_MOVE, x, y + 60);
+        a.touch (SIXTEEN_TOUCH_UP, x, y + 60);
+        for (int b = 0; b < 40; ++b)
+        {
+            a.out.room = 8;
+            a.block();
+        }
+        const auto& all = a.out.list;
+        CHECK (! all.empty() && all.back().id == pitch && all.back().type == CLAP_EVENT_PARAM_VALUE);
+        CHECK (all.back().value < 0.5 && a.get (pitch) == all.back().value);
+    }
+}
+
+// 3. Touch edits do not trigger hostParams->rescan; preset loads do.
+void testNoRescanOnTouch()
+{
+    Instance a;
+    a.open();
+    const int r0 = hostLog.rescans;
+    CHECK (drag (a, 0, 50));
+    a.toPage (3);
+    a.tap (cardX (0), cardY (0));
+    a.drain();
+    CHECK (hostLog.rescans == r0);
+    CHECK (a.presets->from_location (a.p, CLAP_PRESET_DISCOVERY_LOCATION_PLUGIN, nullptr, "gut-punch"));
+    CHECK (hostLog.rescans == r0 + 1);
+}
+
+// 4. TOUCH_DOWN on empty space cancelling a drag asks for a redraw so highlight clears; v1 open does not.
+void testTouchDownCancelHighlight()
+{
+    Instance a;
+    a.open();
+    Surface s;
+    a.render (s, true);
+    CHECK (drag (a, 1, 30, 3, false, false));
+    renderChecked (a, s, "active drag");
+    const int redrawsBefore = hostLog.redraws;
+    CHECK (! a.touch (SIXTEEN_TOUCH_DOWN, 770, 275)); // empty/graph area
+    CHECK (hostLog.redraws == redrawsBefore + 1);
+    const auto told = a.drain();
+    CHECK (! told.empty() && told.back().type == CLAP_EVENT_PARAM_GESTURE_END);
+    renderChecked (a, s, "drag cancelled by down");
+    a.close();
+
+    const int v1Redraws = hostLog.redraws;
+    a.v1->on_open (a.p);
+    CHECK (hostLog.redraws == v1Redraws);
+    a.v1->on_close (a.p);
+}
+
+// 5. Inactive touch applies to engine; pending mainChanged survives reset()/activate(); pressFrame clears on reset().
+void testResetActivateAndInactiveApply()
+{
+    // Inactive apply16 updates engine before any flush or process.
+    {
+        Instance a (false), ref (false);
+        a.open();
+        CHECK (drag (a, 1, 80));
+        const double targetPitch = a.get (a.page (0)[1]);
+        CHECK (targetPitch > 0.8);
+        CHECK (a.p->activate (a.p, 44100.0, 1, 64) && a.p->start_processing (a.p));
+        a.active = true;
+        CHECK (ref.p->activate (ref.p, 44100.0, 1, 64) && ref.p->start_processing (ref.p));
+        ref.active = true;
+        ref.block ({ 36 }, { { ref.page (0)[1], targetPitch } });
+        a.out.room = 0; // send16 blocked, so only inactive apply16 could have updated engine
+        a.block ({ 36 });
+        CHECK (std::fabs (a.peak - ref.peak) < 1e-6f);
+    }
+    // Pending mainChanged synced before engine.reset() and engine.prepare(), and pressFrame cleared on reset().
+    {
+        Instance a, ref;
+        const clap_id lfoMode = a.page (3)[4], lfoInt = a.page (3)[2], lfoWave = a.page (3)[0];
+        // One Shot LFO1 on Saw Up (wave 0): reset() anchors it at phase 1.0 (+1.0) only if mode==2 is synced first.
+        a.flush ({ { lfoWave, 0.0 }, { lfoInt, 1.0 }, { lfoMode, 2.0 } });
+        a.p->reset (a.p);
+        ref.block ({}, { { lfoWave, 0.0 }, { lfoInt, 1.0 }, { lfoMode, 2.0 } });
+        ref.p->reset (ref.p);
+        a.block ({ 36 });
+        ref.block ({ 36 });
+        CHECK (std::fabs (a.peak - ref.peak) < 1e-6f);
+
+        // Repeat across deactivate/activate.
+        a.flush ({ { lfoMode, 0.0 } }); // back to Free (phase 0.0 -> -1.0)
+        a.p->stop_processing (a.p);
+        a.p->deactivate (a.p);
+        CHECK (a.p->activate (a.p, 44100.0, 1, 64) && a.p->start_processing (a.p));
+        ref.block ({}, { { lfoMode, 0.0 } });
+        ref.p->reset (ref.p);
+        a.block ({ 36 });
+        ref.block ({ 36 });
+        CHECK (std::fabs (a.peak - ref.peak) < 1e-6f);
+
+        // pressFrame cleared by reset().
+        a.open();
+        a.tap (280, 20); // PLAY stamps pressFrame
+        a.p->reset (a.p);
+        CHECK (a.loudest (8) == 0.0f);
+    }
+}
+
+// 6 & 7. constant_mask cleared on process; NOTE_CHOKE respects channel and port_index (-1 wildcard).
+void testConstantMaskAndChokePortChannel()
+{
+    Instance a;
+    float left[64] {}, right[64] {};
+    float* channels[2] = { left, right };
+    clap_audio_buffer buffer {};
+    buffer.data32 = channels, buffer.channel_count = 2, buffer.constant_mask = 0x3u;
+    Inputs in;
+    clap_process run {};
+    run.steady_time = -1, run.frames_count = 64, run.audio_outputs = &buffer, run.audio_outputs_count = 1;
+    run.in_events = &in.events, run.out_events = &a.out.events;
+    CHECK (a.p->process (a.p, &run) == CLAP_PROCESS_CONTINUE);
+    CHECK (buffer.constant_mask == 0);
+
+    auto sendNote = [&] (uint16_t type, int16_t port, int16_t chan, int16_t key, double vel) {
+        clap_event_note n {};
+        n.header = { sizeof (n), 0, CLAP_CORE_EVENT_SPACE_ID, type, 0 };
+        n.note_id = -1, n.port_index = port, n.channel = chan, n.key = key, n.velocity = vel;
+        Inputs ev;
+        ev.list.push_back (&n.header);
+        run.in_events = &ev.events;
+        CHECK (a.p->process (a.p, &run) == CLAP_PROCESS_CONTINUE);
+        float p = 0.0f;
+        for (int i = 0; i < 64; ++i) p = std::max (p, std::fabs (left[i]));
+        return p;
+    };
+    CHECK (sendNote (CLAP_EVENT_NOTE_ON, 0, 0, 36, 1.0) > 0.05f);
+    CHECK (sendNote (CLAP_EVENT_NOTE_CHOKE, 0, 1, 36, 0.0) > 0.05f); // wrong channel
+    CHECK (sendNote (CLAP_EVENT_NOTE_CHOKE, 1, 0, 36, 0.0) > 0.05f); // wrong port
+    CHECK (sendNote (CLAP_EVENT_NOTE_CHOKE, -1, -1, 36, 0.0) == 0.0f); // wildcard matches
+}
 } // namespace
 
 int main (int argc, char** argv)
@@ -857,6 +1100,12 @@ int main (int argc, char** argv)
     testState();
     testRender();
     testRedraws();
+    testHostScreenSyncAndHeldValue();
+    testOverflowOrdering();
+    testNoRescanOnTouch();
+    testTouchDownCancelHighlight();
+    testResetActivateAndInactiveApply();
+    testConstantMaskAndChokePortChannel();
     entry->deinit();
     std::printf ("%d SP-16 checks, %d failed\n", checks, failures);
     return failures == 0 ? 0 : 1;

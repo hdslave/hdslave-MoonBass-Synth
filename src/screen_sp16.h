@@ -364,7 +364,7 @@ public:
                 if (row >= 0 && cardRect (k).contains (x, y))
                 {
                     touching = Touching::card, touchRow = row, downX = x, downY = y, axis = 0;
-                    startValue = values[row].load (std::memory_order_relaxed);
+                    startValue = dragValue = values[row].load (std::memory_order_relaxed);
                     return true;
                 }
             }
@@ -393,7 +393,7 @@ public:
             // went down gives the value the drag started from.
             const int travel = along > dragSlop ? along - dragSlop : along < -dragSlop ? along + dragSlop : 0;
             const float v = dragged (p, startValue, travel);
-            if (v != values[touchRow].load (std::memory_order_relaxed)) in.row = touchRow, in.value = v;
+            if (v != dragValue) dragValue = v, in.row = touchRow, in.value = v;
         }
         if (phase == SIXTEEN_TOUCH_UP)
         {
@@ -402,7 +402,8 @@ public:
             else if (p.kind == Kind::choice)
             {
                 // A tap on a choice: the next one, round to the first after the last.
-                const float v = startValue + 1.0f > p.max ? p.min : startValue + 1.0f;
+                const float cur = values[touchRow].load (std::memory_order_relaxed);
+                const float v = cur + 1.0f > p.max ? p.min : cur + 1.0f;
                 in.row = touchRow, in.value = clampParam (p, v);
             }
             touching = Touching::nothing, dragging = false, touchRow = -1;
@@ -582,7 +583,7 @@ private:
     Touching touching = Touching::nothing;
     bool dragging = false;
     int touchRow = -1, downX = 0, downY = 0, axis = 0;
-    float startValue = 0.0f;
+    float startValue = 0.0f, dragValue = 0.0f;
     // The hit display.
     bool clockSet = false;
     uint32_t lastNow = 0, seenHits = 0;

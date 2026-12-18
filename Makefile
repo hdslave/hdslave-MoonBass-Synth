@@ -95,7 +95,7 @@ page: $(OUT)/page
 #                       ARM build's own fingerprint (tests/fingerprint-sp16.txt: another compiler, other bits)
 #   make sp16-preview   an arm64 Linux copy for DriftOS's Mac preview: build/preview/data/driftos/Plugins/MoonBass.clap
 #   make sp16-fingerprint-update   tests/fingerprint-sp16.txt from the ARM build, after a change meant to change the sound
-SP16_VERSION := 0.2.2-sp16.2
+SP16_VERSION := 0.2.2-sp16.3
 SP16_CXX ?= arm-linux-gnueabi-g++
 SP16_OPT := -O3 -march=armv7-a -mtune=cortex-a9 -mfpu=neon -mfloat-abi=softfp -ffp-contract=fast -fno-math-errno -fno-trapping-math
 SP16_FLAGS := -DMOONBASS_SP16 -DMOONBASS_VERSION='"$(SP16_VERSION)"' -Ithird_party/sp16plugins
@@ -105,7 +105,7 @@ SP16_RUN ?= qemu-arm -cpu cortex-a9 -L /opt/sp16/sysroot
 SP16_TEST_FLAGS := -std=c++17 -O2 $(WARN) -Wno-psabi -Ithird_party/clap/include -Ithird_party/sp16plugins
 SP16_TEST_LINK := -static-libstdc++ -static-libgcc -ldl
 
-.PHONY: sp16 sp16-test sp16-preview sp16-fingerprint-update
+.PHONY: sp16 sp16-test sp16-preview sp16-fingerprint-update sp16-sanitize
 sp16: $(OUT)/MoonBass-sp16.clap
 sp16-preview: $(OUT)/preview/data/driftos/Plugins/MoonBass.clap
 
@@ -135,7 +135,7 @@ $(OUT)/sp16/fingerprint: tests/fingerprint.cpp tests/fingerprint_scenarios.h Mak
 
 $(OUT)/sp16/unit: tests/unit.cpp src/engine.h src/params.h Makefile
 	@mkdir -p $(OUT)/sp16
-	$(SP16_CXX) -std=c++17 $(SP16_OPT) $(WARN) -Wno-psabi -fno-exceptions -fno-rtti -Isrc $< -static-libstdc++ -static-libgcc -o $@
+	$(SP16_CXX) -std=c++17 $(SP16_OPT) $(WARN) -Wno-psabi -fno-exceptions -fno-rtti -DMOONBASS_SP16 -Isrc $< -static-libstdc++ -static-libgcc -o $@
 
 sp16-test: $(OUT)/MoonBass-sp16.clap $(OUT)/sp16/MoonBass-loadhook.clap $(OUT)/sp16/host $(OUT)/sp16/page-test $(OUT)/sp16/fingerprint $(OUT)/sp16/unit
 	sp16-check-glibc $(OUT)/MoonBass-sp16.clap
@@ -144,10 +144,19 @@ sp16-test: $(OUT)/MoonBass-sp16.clap $(OUT)/sp16/MoonBass-loadhook.clap $(OUT)/s
 	$(SP16_RUN) $(OUT)/sp16/page-test $(OUT)/MoonBass-sp16.clap $(OUT)/sp16
 	$(SP16_RUN) $(OUT)/sp16/fingerprint $(OUT)/MoonBass-sp16.clap tests/fingerprint-sp16.txt > /dev/null
 
+sp16-sanitize: $(SOURCES) $(SP16_HEADERS) tests/host.cpp tests/sp16.cpp tests/wav.h tests/png.h src/melodee_screen.h Makefile
+	@mkdir -p $(OUT)/sp16/san
+	$(CXX) -std=c++17 $(SAN) -mcpu=cortex-a55 $(WARN) -fPIC -shared -Ithird_party/clap/include -Isrc $(SP16_FLAGS) $(SOURCES) -o $(OUT)/sp16/san/MoonBass-sp16.clap
+	$(CXX) -std=c++17 $(SAN) -mcpu=cortex-a55 $(WARN) -fPIC -shared -Ithird_party/clap/include -Isrc $(SP16_FLAGS) -DHDSLAVE_LOAD_HOOK $(SOURCES) -o $(OUT)/sp16/san/MoonBass-loadhook.clap
+	$(CXX) -std=c++17 $(SAN) $(WARN) -Ithird_party/clap/include -Ithird_party/sp16plugins -DMOONBASS_SP16 tests/host.cpp -ldl -o $(OUT)/sp16/san/host
+	$(CXX) -std=c++17 $(SAN) $(WARN) -Ithird_party/clap/include -Ithird_party/sp16plugins tests/sp16.cpp -ldl -o $(OUT)/sp16/san/page-test
+	$(OUT)/sp16/san/host $(OUT)/sp16/san/MoonBass-sp16.clap $(OUT)/sp16/san $(OUT)/sp16/san/MoonBass-loadhook.clap
+	$(OUT)/sp16/san/page-test $(OUT)/sp16/san/MoonBass-sp16.clap $(OUT)/sp16/san
+
 # The bench (tests/bench.cpp) for the SP-16, with a marker either side of each process call: tools/bench-sp16.sh.
 $(OUT)/sp16/bench: tests/bench.cpp $(SOURCES) $(SP16_HEADERS) Makefile
 	@mkdir -p $(OUT)/sp16
-	$(SP16_CXX) -std=c++17 $(SP16_OPT) $(WARN) -Wno-psabi -no-pie -DMOONBASS_BENCH_MARKERS $(SP16_FLAGS) -Ithird_party/clap/include -Isrc \
+	$(SP16_CXX) -std=c++17 $(SP16_OPT) $(WARN) -Wno-psabi -fno-exceptions -fno-rtti -no-pie -DMOONBASS_BENCH_MARKERS $(SP16_FLAGS) -Ithird_party/clap/include -Isrc \
 		tests/bench.cpp -static-libstdc++ -static-libgcc -o $@
 
 sp16-fingerprint-update: $(OUT)/MoonBass-sp16.clap $(OUT)/sp16/fingerprint

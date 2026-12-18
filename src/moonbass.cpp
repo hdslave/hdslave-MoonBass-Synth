@@ -98,7 +98,10 @@ struct Plugin
     int gestureRow = -1;       // the row whose drag gesture is open
     bool gestureSent = false;  // its begin is queued (else the drag's values go as plain values)
     bool valueHeld = false;    // a value of it the queue had no room for: sent before its end
+    float heldValue = 0.0f;    // that held value, so host automation cannot overwrite it
     bool unsaved16 = false;    // a page edit the host's state is still to be marked dirty for
+    std::atomic<uint64_t> outgoing16 { 0 };
+    std::atomic<float> outgoing16Val[paramCount] {};
     // The page's edits for the host, in order: gesture begins, values, ends. A value queued before the latest load
     // (its generation) is dropped when sent; the begins and ends around it still go, so each begin has its end.
     struct Edit16
@@ -284,13 +287,14 @@ void sendPageValues (Plugin& p, const clap_output_events* out)
 }
 
 #ifdef MOONBASS_SP16
-// The SP-16 page's queued edits, told to the host at the start of a block or flush. Refused, the rest waits, in order,
-// for the next call, which is asked for. With no queue at all everything waits.
+// The SP-16 page's queued edits, told to the host at the start of a block or flush, and applied on the audio
+// thread. Refused, the rest waits, in order, for the next call, which is asked for. Overflow edits (outgoing16) wait
+// until queue16 finishes draining so ordering is preserved.
 void send16 (Plugin& p, const clap_output_events* out)
 {
     uint32_t r = p.queue16Read.load (std::memory_order_relaxed);
     const uint32_t w = p.queue16Write.load (std::memory_order_acquire);
-    if (out == nullptr || r == w)
+    if (out == nullptr)
         return;
     const uint16_t generation = p.generation16.load (std::memory_order_acquire);
     for (; r != w; ++r)
@@ -302,6 +306,17 @@ void send16 (Plugin& p, const clap_output_events* out)
             if (e.generation != generation) // queued before a load: the load's value stands
                 continue;
             told = tellHost (out, 0, e.id, e.value);
+            if (told)
+            {
+                const int row = paramIndex (e.id);
+                if (row >= 0)
+                {
+                    p.valuesMoved |= p.values[row].load (std::memory_order_relaxed) != e.value;
+                    p.values[row].store (e.value, std::memory_order_relaxed);
+                    p.applied[row] = e.value;
+                    p.engine.set (e.id, e.value);
+                }
+            }
         }
         else
         {
@@ -313,10 +328,35 @@ void send16 (Plugin& p, const clap_output_events* out)
         if (! told)
         {
             askToReport (p);
-            break;
+            p.queue16Read.store (r, std::memory_order_release);
+            return;
         }
     }
     p.queue16Read.store (r, std::memory_order_release);
+    if (r == p.queue16Write.load (std::memory_order_acquire) && p.outgoing16.load (std::memory_order_relaxed))
+    {
+        uint64_t rows = p.outgoing16.exchange (0, std::memory_order_acquire);
+        bool refused = false;
+        while (rows)
+        {
+            const int row = __builtin_ctzll (rows);
+            rows &= rows - 1;
+            const float v = p.outgoing16Val[row].load (std::memory_order_relaxed);
+            if (tellHost (out, 0, paramTable[row].id, v))
+            {
+                p.valuesMoved |= p.values[row].load (std::memory_order_relaxed) != v;
+                p.values[row].store (v, std::memory_order_relaxed);
+                p.applied[row] = v;
+                p.engine.set (paramTable[row].id, v);
+            }
+            else
+            {
+                p.outgoing16.fetch_or (uint64_t (1) << row, std::memory_order_release);
+                refused = true;
+            }
+        }
+        if (refused) askToReport (p);
+    }
 }
 #endif
 
@@ -409,21 +449,33 @@ void handle (Plugin& p, const clap_event_header* e, const clap_output_events* ou
             // A note plays the kick, its pitch from its key and Key Range (a note off does nothing: Gate Time is the gate).
             const auto* n = reinterpret_cast<const clap_event_note*> (e);
             if (n->velocity > 0.0 && n->key >= 0 && n->key < 128)
+#ifdef MOONBASS_SP16
+                p.engine.note (n->key, (float) n->velocity, n->note_id, n->channel, n->port_index);
+#else
                 p.engine.note (n->key, (float) n->velocity, n->note_id);
+#endif
             break;
         }
         case CLAP_EVENT_NOTE_CHOKE:
         {
             // A choke (Melodee's all sound off, a cut group) stops the hit its key played.
             const auto* n = reinterpret_cast<const clap_event_note*> (e);
+#ifdef MOONBASS_SP16
+            p.engine.choke (n->key, n->note_id, n->channel, n->port_index);
+#else
             p.engine.choke (n->key, n->note_id);
+#endif
             break;
         }
         case CLAP_EVENT_MIDI:
         {
             const auto* m = reinterpret_cast<const clap_event_midi*> (e);
             if ((m->data[0] & 0xf0) == 0x90 && (m->data[2] & 0x7f) > 0)
+#ifdef MOONBASS_SP16
+                p.engine.note (m->data[1] & 0x7f, (float) (m->data[2] & 0x7f) / 127.0f, -1, m->data[0] & 0x0f, m->port_index);
+#else
                 p.engine.note (m->data[1] & 0x7f, (float) (m->data[2] & 0x7f) / 127.0f);
+#endif
             else if ((m->data[0] & 0xf0) == 0xb0)
                 controller (p, e->time, m->data[1] & 0x7f, m->data[2] & 0x7f, out, lastFrame);
             break;
@@ -435,9 +487,12 @@ void handle (Plugin& p, const clap_event_header* e, const clap_output_events* ou
 void paramsFlush (const clap_plugin* plugin, const clap_input_events* in, const clap_output_events* out)
 {
     auto& p = of (plugin);
-    sendPageValues (p, out);
 #ifdef MOONBASS_SP16
     send16 (p, out);
+    if (p.queue16Read.load (std::memory_order_relaxed) == p.queue16Write.load (std::memory_order_acquire))
+        sendPageValues (p, out);
+#else
+    sendPageValues (p, out);
 #endif
     if (p.refusedReports & buttonRows) // kept releases first, before the flush's own events
         resendReports (p, out, 0, buttonRows);
@@ -533,7 +588,7 @@ void endGesture16 (Plugin& p, bool sendHeld)
     if (p.gestureSent)
     {
         if (p.valueHeld && sendHeld)
-            queue16 (p, CLAP_EVENT_PARAM_VALUE, p.gestureRow, p.values[p.gestureRow].load (std::memory_order_relaxed));
+            queue16 (p, CLAP_EVENT_PARAM_VALUE, p.gestureRow, p.heldValue);
         queue16 (p, CLAP_EVENT_PARAM_GESTURE_END, p.gestureRow);
     }
     p.gestureRow = -1, p.gestureSent = p.valueHeld = false;
@@ -585,25 +640,36 @@ void apply16 (Plugin& p, const sp16::Page::Input& in, bool suggest)
     {
         const int row = in.row;
         const float v = clampParam (paramTable[row], in.value);
-        p.values[row].store (v, std::memory_order_relaxed);
-        p.mainChanged.store (true, std::memory_order_release);
+        if (! p.active)
+        {
+            p.values[row].store (v, std::memory_order_relaxed);
+            p.applied[row] = v;
+            p.engine.set (paramTable[row].id, v);
+        }
         if (p.gestureRow == row && p.gestureSent)
         {
             p.valueHeld = room16 (p) < 3; // two places kept: the drag's last value and its end
-            if (! p.valueHeld)
+            if (p.valueHeld)
+                p.heldValue = v;
+            else
+            {
+                p.outgoing16.fetch_and (~(uint64_t (1) << row), std::memory_order_acq_rel);
                 queue16 (p, CLAP_EVENT_PARAM_VALUE, row, v);
+            }
         }
         else if (p.gestureRow != row && room16 (p) >= 3)
         {
+            p.outgoing16.fetch_and (~(uint64_t (1) << row), std::memory_order_acq_rel);
             queue16 (p, CLAP_EVENT_PARAM_GESTURE_BEGIN, row);
             queue16 (p, CLAP_EVENT_PARAM_VALUE, row, v);
             queue16 (p, CLAP_EVENT_PARAM_GESTURE_END, row);
         }
         else
-            p.outgoing.fetch_or (uint64_t (1) << row, std::memory_order_release);
+        {
+            p.outgoing16Val[row].store (v, std::memory_order_relaxed);
+            p.outgoing16.fetch_or (uint64_t (1) << row, std::memory_order_release);
+        }
         p.unsaved16 = true;
-        if (p.hostParams != nullptr && p.hostParams->rescan != nullptr)
-            p.hostParams->rescan (p.host, CLAP_PARAM_RESCAN_VALUES);
         wake = true;
     }
     if (in.end >= 0 && in.end == p.gestureRow)
@@ -623,6 +689,7 @@ void apply16 (Plugin& p, const sp16::Page::Input& in, bool suggest)
 void loaded16 (Plugin& p)
 {
     p.generation16.fetch_add (1, std::memory_order_release);
+    p.outgoing16.store (0, std::memory_order_relaxed);
     (void) p.page16.cancelDrag();
     if (p.gestureRow >= 0)
     {
@@ -706,7 +773,11 @@ bool stateLoad (const clap_plugin* plugin, const clap_istream* stream)
     for (uint32_t i = 0; i < paramCount; ++i)
         loaded[i] = paramTable[i].def;
     // Sparse v1 states used All Keys when they omitted Key Range.
+#ifdef MOONBASS_SP16
+    loaded[paramIndex (ParamId::splitMode)] = splitAnyNote;
+#else
     loaded[ParamId::splitMode] = splitAnyNote;
+#endif
     for (uint32_t i = 0; i < header[1]; ++i)
     {
         struct { uint32_t id; float value; } pair {};
@@ -818,6 +889,33 @@ void pluginDestroy (const clap_plugin* plugin)
     ::operator delete (p, std::align_val_t (64));
 }
 
+#ifdef MOONBASS_SP16
+void syncPending (Plugin& p, bool settle)
+{
+    if (p.mainChanged.exchange (false, std::memory_order_acquire))
+    {
+        const uint32_t count = p.loadCount.load (std::memory_order_acquire);
+        float now[paramCount];
+        for (uint32_t i = 0; i < paramCount; ++i)
+            now[i] = p.values[i].load (std::memory_order_relaxed);
+        std::atomic_thread_fence (std::memory_order_acquire);
+        if ((count & 1u) != 0 || p.loadCount.load (std::memory_order_relaxed) != count)
+            p.mainChanged.store (true, std::memory_order_relaxed);
+        else
+        {
+            for (uint32_t i = 0; i < paramCount; ++i)
+                if (now[i] != p.applied[i] && paramTable[i].kind != Kind::button)
+                    p.applied[i] = now[i], p.engine.set (paramTable[i].id, now[i]);
+            if (count != p.loadTaken)
+            {
+                p.loadTaken = count;
+                if (settle) p.engine.settle();
+            }
+        }
+    }
+}
+#endif
+
 bool pluginActivate (const clap_plugin* plugin, double rate, uint32_t, uint32_t maxFrames)
 {
     auto& p = of (plugin);
@@ -826,6 +924,9 @@ bool pluginActivate (const clap_plugin* plugin, double rate, uint32_t, uint32_t 
     p.sampleRate = rate;
     p.framesDone.store (0, std::memory_order_relaxed); // the engine's frame count restarts in prepare
     p.pressFrame.store (-1, std::memory_order_relaxed);
+#ifdef MOONBASS_SP16
+    syncPending (p, false);
+#endif
     p.engine.prepare (rate, maxFrames);
     p.active = true;
     return true;
@@ -834,7 +935,17 @@ bool pluginActivate (const clap_plugin* plugin, double rate, uint32_t, uint32_t 
 void pluginDeactivate (const clap_plugin* plugin) { of (plugin).active = false; }
 bool pluginStart (const clap_plugin*) { return true; }
 void pluginStop (const clap_plugin*) {}
-void pluginReset (const clap_plugin* plugin) { of (plugin).engine.reset(); }
+void pluginReset (const clap_plugin* plugin)
+{
+#ifdef MOONBASS_SP16
+    auto& p = of (plugin);
+    syncPending (p, false);
+    p.pressFrame.store (-1, std::memory_order_relaxed);
+    p.engine.reset();
+#else
+    of (plugin).engine.reset();
+#endif
+}
 
 // Denormals: flush them to zero for the block (the filter and envelopes decay into them), as the FPU had it after.
 struct FlushDenormals
@@ -846,8 +957,8 @@ struct FlushDenormals
 #elif defined(__arm__)
     // The SP-16's Cortex-A9: FPSCR.FZ, the flush-to-zero the 64-bit path asks of FPCR (whatever the host left set).
     uint32_t saved;
-    FlushDenormals() { asm volatile ("vmrs %0, fpscr" : "=r"(saved)); asm volatile ("vmsr fpscr, %0" ::"r"(saved | (1u << 24))); }
-    ~FlushDenormals() { asm volatile ("vmsr fpscr, %0" ::"r"(saved)); }
+    FlushDenormals() { asm volatile ("vmrs %0, fpscr" : "=r"(saved)); asm volatile ("vmsr fpscr, %0" ::"r"(saved | (1u << 24)) : "memory"); }
+    ~FlushDenormals() { asm volatile ("vmsr fpscr, %0" ::"r"(saved) : "memory"); }
 #elif defined(__SSE__)
     unsigned saved;
     FlushDenormals() { saved = __builtin_ia32_stmxcsr(); __builtin_ia32_ldmxcsr (saved | 0x8040); }
@@ -862,6 +973,9 @@ clap_process_status pluginProcess (const clap_plugin* plugin, const clap_process
     const uint32_t frames = process->frames_count;
     if (process->audio_outputs_count < 1 || process->audio_outputs[0].channel_count < 1)
         return CLAP_PROCESS_ERROR;
+#ifdef MOONBASS_SP16
+    process->audio_outputs[0].constant_mask = 0;
+#endif
     const int64_t blockStart = p.framesDone.load (std::memory_order_relaxed);
     const uint32_t lastFrame = frames > 0 ? frames - 1 : 0;
     float* left = process->audio_outputs[0].data32[0];
@@ -889,9 +1003,12 @@ clap_process_status pluginProcess (const clap_plugin* plugin, const clap_process
         }
     }
 
-    sendPageValues (p, process->out_events);
 #ifdef MOONBASS_SP16
     send16 (p, process->out_events);
+    if (p.queue16Read.load (std::memory_order_relaxed) == p.queue16Write.load (std::memory_order_acquire))
+        sendPageValues (p, process->out_events);
+#else
+    sendPageValues (p, process->out_events);
 #endif
     if (p.refusedReports & buttonRows) // rare: kept releases first, at frame 0, before the block's own events
         resendReports (p, process->out_events, 0, buttonRows);
@@ -1048,7 +1165,7 @@ void open16 (Plugin& p, bool v2)
     }
     if (v2 && p.hostRemote != nullptr && p.hostRemote->suggest_page != nullptr)
         p.hostRemote->suggest_page (p.host, p.page16.pageId());
-    askRedraw16 (p);
+    if (v2) askRedraw16 (p);
 }
 
 void close16 (Plugin& p)
@@ -1070,6 +1187,7 @@ bool touch16 (const void* plugin, int32_t phase, int32_t x, int32_t y, bool v2)
     sp16::Page::Input in;
     const bool used = p->page16.touch (phase, x, y, p->values, in);
     apply16 (*p, in, v2);
+    if (in.end >= 0) askRedraw16 (*p);
     return used;
 }
 
