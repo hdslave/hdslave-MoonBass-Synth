@@ -412,7 +412,7 @@ void testParameters()
 {
     Instance a;
     const uint32_t count = a.params->count (a.plugin);
-    CHECK (count == 42);
+    CHECK (count == 45);
     CHECK (count % 3 == 0);
     std::set<std::string> names;
     std::set<clap_id> ids;
@@ -529,6 +529,7 @@ void testState()
     CHECK (load (c, other));
     CHECK_NEAR (c.value ("Harmonics"), 0.9, 1e-6);
     CHECK (c.value ("Pitch") == 0.5623f);
+    CHECK (c.value ("Sweep") == 20 && c.value ("Pitch Hold") == 0 && c.value ("Amp Hold") == 0);
     CHECK (c.value ("Key Range") == 0.0); // omitted in a v1 state
     std::vector<uint8_t> wrong = { 'A', 'N', 'V', 'L', 1, 0, 0, 0, 0, 0, 0, 0 };
     CHECK (! load (c, wrong));
@@ -562,6 +563,16 @@ const std::vector<Demo>& demos()
             { 54000, 48 }, { 60000, 41 }, { 72000, 36 }, { 84000, 43 }, { 90000, 55, 0.7 } } },
         { "pad-tunings", { { "Key Range", 2 }, { "Pitch Mode", 0 }, { "Pitch", 0.45 }, { "Tune", 0.55 }, { "Decay", 0.6 }, { "Pulse", 0.6 }, { "Attack", 0.6 } },
           { { 0, 36 }, { 12000, 37 }, { 24000, 38 }, { 36000, 39 }, { 48000, 40 }, { 60000, 41 }, { 72000, 42 }, { 84000, 43 } } },
+        { "plateau", { { "Key Range", 0 }, { "Tune", 0.411 }, { "Pitch", 0.5892 }, { "Decay", 0.61914 }, { "Harmonics", 0.1 },
+                        { "Pulse", 0.22 }, { "Noise", 0.08 }, { "Attack", 0.5 }, { "EQ", 0.34 }, { "Gate Time", 0.34 },
+                        { "Compression", 0.046 }, { "Sweep", 30 }, { "Pitch Hold", 15 }, { "Amp Hold", 71 } }, {} },
+        { "thud", { { "Key Range", 0 }, { "Tune", 0.25 }, { "Pitch", 0.41713 }, { "Decay", 0.43316 }, { "Harmonics", 0.34 },
+                        { "Pulse", 0.58 }, { "Noise", 0.24 }, { "Attack", 0.75 }, { "EQ", 0.18 }, { "Gate Time", 0.13 },
+                        { "Compression", 0.13 }, { "Sweep", 43 }, { "Pitch Hold", 16 }, { "Amp Hold", 21 } }, {} },
+        { "tide", { { "Key Range", 0 }, { "Tune", 0.66 }, { "Pitch", 0.45711 }, { "Decay", 1.0 }, { "Harmonics", 0.13 },
+                        { "Pulse", 0.8 }, { "Noise", 0.24 }, { "Attack", 0.7 }, { "EQ", 0.49 }, { "Gate Time", 0.46 },
+                        { "Compression", 0.006 }, { "Sweep", 97 }, { "Pitch Hold", 20 }, { "Amp Hold", 580 }, { "LFO 1 Wave", 4 },
+                        { "LFO 1 Int", 0.21 }, { "LFO 1 Speed", 0.378 }, { "LFO 1 Mode", 1 } }, {} },
     };
     return list;
 }
@@ -674,7 +685,7 @@ void testTiming()
     }
     // The same output whatever the block size: hits, knobs moving, MIDI controllers, both LFOs (one in step with the
     // song), CVs, Play, with the transport playing.
-    Settings busy { { "LFO 1 Int", 0.3 }, { "LFO 1 Mode", 0 }, { "LFO 1 Clock", 6 }, { "LFO 1 Wave", 4 }, { "LFO 2 Int", 0.2 },
+    Settings busy { { "Pitch Hold", 15 }, { "Sweep", 32 }, { "Amp Hold", 85 }, { "LFO 1 Int", 0.3 }, { "LFO 1 Mode", 0 }, { "LFO 1 Clock", 6 }, { "LFO 1 Wave", 4 }, { "LFO 2 Int", 0.2 },
                     { "LFO 2 Dest", 1 }, { "LFO 2 Speed", 0.8 }, { "Metal Noise 2", 99 }, { "Noise", 0.6 }, { "Gate Time", 0.8 },
                     { "CV 1 Dest", 2 }, { "CV 1 Amt", 50 }, { "CV 2 Dest", 16 }, { "CV 2 Amt", -60 }, { "CV 2 In", 2.0 } };
     std::vector<float> reference;
@@ -718,6 +729,23 @@ void testPitchAndTune()
     CHECK_NEAR (frequency (flat, 48000, 0, 2400), 50.0, 1.0);
     CHECK (frequency (tuned, 48000, 0, 1920) > 75.0); // the first 40 ms: from two octaves up, falling
     CHECK_NEAR (frequency (tuned, 48000, 9600, 24000), 50.0, 0.5);
+}
+
+void testEnvelopeTiming()
+{
+    for (double rate : { 44100.0, 48000.0, 96000.0 })
+    {
+        const auto bent = kick (clean ({ { "Pitch", 0.5623 }, { "Tune", 0.5 }, { "Pitch Hold", 35 }, { "Sweep", 60 } }), { { 0 } }, 0.6, rate);
+        CHECK_NEAR (frequency (bent, rate, 0, (size_t) (0.033 * rate)), 200.0, 1.0);
+        const double falling = frequency (bent, rate, (size_t) (0.070 * rate), (size_t) (0.129 * rate));
+        CHECK (falling > 70.0 && falling < 95.0);
+        CHECK_NEAR (frequency (bent, rate, (size_t) (0.40 * rate), (size_t) (0.59 * rate)), 50.0, 0.5);
+        const auto held = kick (clean ({ { "Pitch", 1.0 }, { "Decay", 0.0 }, { "Amp Hold", 100 } }), { { 0 } }, 0.2, rate);
+        const float start = peak (held, 0, (size_t) (0.02 * rate));
+        CHECK (start > 0.01f);
+        CHECK_NEAR (peak (held, (size_t) (0.08 * rate), (size_t) (0.099 * rate)), start, 0.001);
+        CHECK (peak (held, (size_t) (0.14 * rate), (size_t) (0.19 * rate)) < 0.001f * start);
+    }
 }
 
 void testDecayAndCompression()
@@ -854,10 +882,11 @@ void testMetalNoise()
 // Volume move while it sounds.
 void testTakenAtTheHit()
 {
-    const Settings base = clean ({ { "Pitch", 1.0 }, { "Decay", 0.7 }, { "Attack", 0.5 }, { "Pulse", 0.5 }, { "Noise", 0.5 } });
+    const Settings base = clean ({ { "Tune", 0.37 }, { "Pitch", 1.0 }, { "Decay", 0.7 }, { "Attack", 0.5 }, { "Pulse", 0.5 }, { "Noise", 0.5 } });
     const auto plain = kick (base, { { 0 }, { 30000 } }, 1.0);
     for (auto [name, v] : { std::pair { "Tune", 0.9 }, std::pair { "Decay", 0.1 }, std::pair { "Pulse", 1.0 }, std::pair { "Noise", 0.0 },
-                            std::pair { "Attack", 0.0 }, std::pair { "Metal Noise 1", 300.0 }, std::pair { "Metal Noise 2", 50.0 } })
+                            std::pair { "Attack", 0.0 }, std::pair { "Metal Noise 1", 300.0 }, std::pair { "Metal Noise 2", 50.0 },
+                            std::pair { "Sweep", 68.0 }, std::pair { "Pitch Hold", 10.0 }, std::pair { "Amp Hold", 50.0 } })
     {
         Instance a;
         a.setup (base);
@@ -1734,7 +1763,7 @@ void testScreen()
     const auto pitchCurve = region (164, 45, 156, 61);
     const auto ampCurve = region (164, 106, 156, 61);
     // Every page binds its original triplet. The Play button uses the encoder press.
-    for (int n = 0; n < 14; ++n)
+    for (int n = 0; n < 15; ++n)
     {
         uint32_t ids[3];
         page->controls (a.plugin, ids);
@@ -1744,10 +1773,11 @@ void testScreen()
             CHECK (a.params->get_info (a.plugin, n * 3 + k, &info));
             CHECK (ids[k] == (info.id == a.id ("Play") ? MELODEE_SCREEN_NO_CONTROL : info.id));
         }
-        if (n < 13) { CHECK (input (MELODEE_SCREEN_STEP, 1)); CHECK (draw()); }
+        if (n < 14) { CHECK (input (MELODEE_SCREEN_STEP, 1)); CHECK (draw()); }
     }
     CHECK (input (MELODEE_SCREEN_STEP, 1) && !draw());
-    // The last page is above bit 31 in the pending edit mask. A full output list retries.
+    // Keep testing the original CV page above bit 31, now one before the end.
+    CHECK (input (MELODEE_SCREEN_STEP, -1) && draw());
     input (MELODEE_SCREEN_WHEEL, 1);
     Events empty;
     clap_output_events full { nullptr, [] (const clap_output_events*, const clap_event_header*) { return false; } };
@@ -2531,6 +2561,7 @@ int main (int argc, char** argv)
     testPresets (argv[2]);
     testTiming();
     testPitchAndTune();
+    testEnvelopeTiming();
     testDecayAndCompression();
     testHarmonicsAndEq();
     testAttack();

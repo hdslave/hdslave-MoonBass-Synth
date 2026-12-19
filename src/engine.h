@@ -3,7 +3,7 @@
 //   note / Play --> trigger: Gate Time opens the gate; the VCO's phase starts at 0
 //   Pitch (+ key, Key Range and Pitch Mode) + Tune x pitch envelope + LFOs --> VCO: sine, bent toward a cusped wave (Harmonics)
 //   gate --> Pulse (the gate's edge through a coupling high pass) + Noise (Metal Noise 1 + 2, during the gate) --> Attack
-//   VCO --> VCA (held for the gate, then Decay; Compression cuts the tail) + attack --> EQ (one-pole low pass) --> Volume --> out
+//   VCO --> VCA (held for the gate and Amp Hold, then Decay; Compression cuts the tail) + attack --> EQ (one-pole low pass) --> Volume --> out
 //
 // Every hit takes Tune, Decay, Pulse, Noise, Attack, both metal noises and Gate Time as they are at the hit, as the
 // hardware's analog circuit does (its CV list calls these "not realtime"); Pitch, Harmonics, EQ, Compression, Volume
@@ -390,7 +390,7 @@ public:
         rate = hostRate;
         const float r = (float) hostRate;
         invRate = 1.0f / r;
-        pitchFall = std::exp (-1.0f / (tuneDecaySeconds * r));
+        lastSweepMs = 0.0f; // invalidate the cached coefficient on a rate change
         gateRise = 1.0f - std::exp (-1.0f / (25.0e-6f * r));            // the gate's edges: about 25 us
         couplingHp = 1.0f - std::exp (-6.28318531f * 150.0f / r);        // the pulse's coupling high pass: 150 Hz
         metal.prepare (r);
@@ -401,7 +401,7 @@ public:
     {
         phase = 0.0f;
         pitchEnv = vcaEnv = 0.0f;
-        gateLeft = 0;
+        gateLeft = pitchHoldLeft = ampHoldLeft = 0;
         gate = coupling = eqState = 0.0f;
         attacking = false;
         sounding = false;
@@ -851,7 +851,16 @@ private:
         hitChannel = channel;
         hitPort = port;
 #endif
-        // What the hit takes as it is now.
+        // The first cycles can sit above the body before falling. Neither hold
+        // lengthens the pulse or the noise. Latch all three times on the winning hit.
+        const float sweepMs = knob[ParamId::sweep] > 0.0f ? knob[ParamId::sweep] : defaultSweepMs;
+        if (sweepMs != lastSweepMs)
+        {
+            lastSweepMs = sweepMs;
+            pitchFall = std::exp (-1.0f / ((sweepMs / 1000.0f) * (float) rate));
+        }
+        pitchHoldLeft = (int32_t) std::lrint (knob[ParamId::pitchHold] * 0.001 * rate);
+        ampHoldLeft = (int32_t) std::lrint (knob[ParamId::ampHold] * 0.001 * rate);
         hitTune = withCv (ParamId::tune, CvDest::tune) * tuneOctavesMax;
 #if defined(__arm__) && defined(MOONBASS_SP16)
         const float dec = withCv (ParamId::decay, CvDest::decay);
@@ -930,7 +939,10 @@ private:
         // pitch envelope moves the sum every frame, so the test only added instructions in the worst case.)
         const float octaves = smooth[pitchKnobS] * pitchSpanOctaves + keyOct + hitTune * pitchEnv + lfoPitch * lfoPitchOctaves;
         const float dt = std::min (exp2Fast (octaves) * pitchLowHz * invRate, maxDt);
-        pitchEnv *= pitchFall;
+        if (pitchHoldLeft > 0)
+            --pitchHoldLeft;
+        else
+            pitchEnv *= pitchFall;
         float p = phase + dt;
         if (p >= 1.0f)
             p -= 1.0f;
@@ -943,11 +955,13 @@ private:
         const float cusp = 2.46740110f * (0.333333333f - c * c);
         const float body = sine + smooth[harmonicsS] * (cusp - sine);
 
-        // The VCA: held at its peak for the gate, then Decay; Compression takes a threshold off the falling
+        // The VCA: held through the gate and Amp Hold, then Decay; Compression takes a threshold off the falling
         // envelope (the decay grows quieter and ends sooner; at the top only a click is left).
         const bool gateOpen = gateLeft > 0; // this frame is one of the gate's (the attack below hears the same)
         if (gateOpen)
             --gateLeft;
+        else if (ampHoldLeft > 0)
+            --ampHoldLeft;
         else
             vcaEnv *= vcaFall;
         // Compression takes 0.9 x its value off the envelope and scales back up; at 0 (the usual) there is nothing to
@@ -1024,7 +1038,8 @@ private:
 #ifdef MOONBASS_SP16
     int hitChannel = -1, hitPort = -1;
 #endif
-    int32_t gateLeft = 0;
+    int32_t gateLeft = 0, pitchHoldLeft = 0, ampHoldLeft = 0;
+    float lastSweepMs = 0.0f;
     int64_t hitFrame = -1;       // the frame the hit started on (-1: none since a silence), for another on it
     bool hitWasSilent = false;   // nothing sounded before it
     uint32_t retriggered = 0;    // the LFOs it retriggered (bit i: LFO i + 1), and their places before

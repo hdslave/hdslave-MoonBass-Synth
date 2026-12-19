@@ -240,9 +240,11 @@ class Screen
         const float tune = withCv (ParamId::tune, CvDest::tune) * tuneOctavesMax;
         const float hz = pitchHz (withCv (ParamId::pitch, CvDest::pitch));
         const float decayMs = 1000.0f * decaySeconds (withCv (ParamId::decay, CvDest::decay));
-        const float gate = gateMs (values[ParamId::gateTime]);
+        const float gate = gateMs (values[ParamId::gateTime]) + values[ParamId::ampHold];
+        const float sweep = values[ParamId::sweep], hold = values[ParamId::pitchHold];
         const float cut = 0.9f * withCv (ParamId::compression, CvDest::compression);
-        const int span = pitch ? 100 : (decayMs + gate <= 400 ? 400 : (decayMs + gate <= 1000 ? 1000 : 2100));
+        const int span = pitch ? (hold + 4 * sweep <= 100 ? 100 : (hold + 4 * sweep <= 250 ? 250 : 500))
+                               : (decayMs + gate <= 400 ? 400 : (decayMs + gate <= 1000 ? 1000 : (decayMs + gate <= 2100 ? 2100 : 2700)));
         const float rangeHz = std::max (150.0f, hz * (std::exp2 (tune) - 1.0f));
 
         r.text (7, 6, pitch ? "PITCH" : "AMP", colour);
@@ -258,7 +260,7 @@ class Screen
             const float ms = (float) (i * span) / w;
             float level;
             if (pitch)
-                level = hz * (std::exp2 (tune * std::exp (-ms / (1000.0f * tuneDecaySeconds))) - 1.0f) / rangeHz;
+                level = hz * (std::exp2 (tune * std::exp (-std::max (ms - hold, 0.0f) / sweep)) - 1.0f) / rangeHz;
             else
                 level = std::max (0.0f, (std::exp (-6.90775528f * std::max (ms - gate, 0.0f) / decayMs) - cut) / (1.0f - cut));
             const int y = y0 + h - 1 - (int) std::lround (level * (h - 2));
@@ -360,8 +362,8 @@ public:
             if (values[id] == v) continue;
             values[id] = v;
             const bool cv = id >= ParamId::cv1Dest && id <= ParamId::cv4In;
-            pitchChanged |= cv || id == ParamId::pitch || id == ParamId::tune;
-            ampChanged |= cv || id == ParamId::gateTime || id == ParamId::decay || id == ParamId::compression;
+            pitchChanged |= cv || id == ParamId::sweep || id == ParamId::pitchHold || id == ParamId::pitch || id == ParamId::tune;
+            ampChanged |= cv || id == ParamId::ampHold || id == ParamId::gateTime || id == ParamId::decay || id == ParamId::compression;
             cardsChanged |= (int) (i / 3) == page;
         }
         for (int k = 0; k < 3; ++k)

@@ -8,7 +8,7 @@ namespace moonbass
 
 struct TilesAccess
 {
-    // 6 tiles (3x2 grid) covering Globe + Pitch/Amp Envelopes (Tile 0) and all 14 pages (42 parameters, Tiles 1..5),
+    // 6 tiles (3x2 grid) covering Globe + Pitch/Amp Envelopes (Tile 0) and all 15 pages (45 parameters, Tiles 1..5),
     // with the K1-K3 footer panel removed from Tile 0 (content_h = 167).
     static constexpr int kTileCount = 6;
     static constexpr int kTileBanks[kTileCount][3] = {
@@ -35,7 +35,7 @@ struct TilesAccess
             "03 // GATE / METAL NOISE / LFO 1",
             "04 // LFO 1 ROUTING & LFO 2",
             "05 // KEY / VELOCITY / CV 1 & 2",
-            "06 // CV 3 & 4 / KICK TRIGGER"
+            "06 // ENVELOPE / CV 3 & 4 / TRIGGER"
         };
         return tile < kTileCount ? kTitles[tile] : "";
     }
@@ -130,7 +130,10 @@ struct TilesAccess
         topR.box (0, 0, 320, 44, 0xff161122);
         const int savedPage = p.screen.page;
         p.screen.page = kTileBanks[tile][0];
-        p.screen.header (topR);
+        if (tile == 5)
+            drawDeck (p.screen, *frame, 14, 0, 44); // keep the existing trigger and X/Y strip
+        else
+            p.screen.header (topR);
         p.screen.page = savedPage;
 
         for (int b = 0; b < 3; ++b)
@@ -202,10 +205,10 @@ struct TilesAccess
         }
 
         // Tiles 1..5: 3 stacked decks of 3 parameters each (y: 44..166, 41px each)
-        if (y >= 44 && y < 167)
+        if (y >= (tile == 5 ? 0 : 44) && y < 167)
         {
             const int b = std::clamp ((y - 44) / 41, 0, 2);
-            const int bankPage = kTileBanks[tile][b];
+            const int bankPage = y < 44 ? 14 : kTileBanks[tile][b];
             if (bankPage < 0)
             {
                 if (x < 156)
@@ -229,7 +232,7 @@ struct TilesAccess
             out_spot->kind = par.kind == Kind::button ? HDSLAVE_HOTSPOT_BUTTON : HDSLAVE_HOTSPOT_PARAM;
             out_spot->param_id = par.id;
             out_spot->x = (int16_t) (k * 107);
-            out_spot->y = (int16_t) (44 + b * 41);
+            out_spot->y = y < 44 ? 0 : (int16_t) (44 + b * 41);
             out_spot->w = 106;
             out_spot->h = 40;
             return true;
@@ -243,6 +246,8 @@ struct TilesAccess
         auto& p = of (plugin);
         if (tile == 0)
             p.screen.page = 0;
+        else if (tile == 5 && y >= 0 && y < 44)
+            p.screen.page = 14;
         else if (y >= 44 && y < 167)
         {
             const int bp = kTileBanks[tile][std::clamp ((y - 44) / 41, 0, 2)];

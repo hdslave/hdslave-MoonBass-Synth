@@ -368,11 +368,11 @@ void capture (Instance& a, Surface& s, const char* name)
 
 // --- Tests ----------------------------------------------------------------------------------------------------------
 
-// Seven pages, six slots each (7 and 8 empty): every id a parameter, none twice, every parameter but Play somewhere.
+// Eight pages, six slots each (7 and 8 empty): every id a parameter, none twice, every parameter but Play somewhere.
 void testRemotePages()
 {
     Instance a (false);
-    CHECK (a.remote->count (a.p) == 7);
+    CHECK (a.remote->count (a.p) == 8);
     std::set<clap_id> pageIds, everywhere;
     for (uint32_t i = 0; i < a.remote->count (a.p); ++i)
     {
@@ -393,7 +393,7 @@ void testRemotePages()
         }
     }
     clap_remote_controls_page_t pg {};
-    CHECK (! a.remote->get (a.p, 7, &pg));
+    CHECK (! a.remote->get (a.p, 8, &pg));
     for (uint32_t i = 0; i < a.params->count (a.p); ++i)
     {
         clap_param_info info {};
@@ -418,7 +418,7 @@ void testDragEveryControl()
     a.open();
     Surface s;
     a.render (s, true);
-    for (int n = 0; n < 7; ++n)
+    for (int n = 0; n < 8; ++n)
     {
         hostLog.suggested = CLAP_INVALID_ID;
         a.toPage (n);
@@ -735,6 +735,14 @@ void testRender()
     a.now += 2000; // the hits are over
     a.render (s, false);
     capture (a, s, "page-cv34");
+    a.toPage (7);
+    renderChecked (a, s, "envelope page");
+    const auto env = a.page (7);
+    a.block ({}, { { env[0], 97 }, { env[1], 20 }, { env[2], 580 } });
+    CHECK (renderChecked (a, s, "long envelope") > 0);
+    capture (a, s, "page-envelope");
+    a.block ({}, { { env[0], 20 }, { env[1], 0 }, { env[2], 0 } });
+    renderChecked (a, s, "legacy envelope");
     a.toPage (1);
     capture (a, s, "page-tone");
     a.toPage (2);

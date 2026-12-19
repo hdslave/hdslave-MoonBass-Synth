@@ -62,3 +62,6 @@ cv-14 902169a69c340cb9
 cv-15 4ad203fa00695da9
 cv-16 3f008fba4b478661
 midi 0301a2adf7164a59
+preset-plateau 37af6c38555557a1
+preset-thud 77cf80dc65f7a3d5
+preset-tide 6a4830fa4ac00489

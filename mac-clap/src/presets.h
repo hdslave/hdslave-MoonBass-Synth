@@ -67,6 +67,25 @@ constexpr PresetValue bassLine[] = {
 constexpr PresetValue padTunings[] = {
     { splitMode, 2.0f }, { pitchMode, 0.0f }, { pitch, 0.45f }, { tune, 0.55f }, { decay, 0.6f }, { pulse, 0.6f }, { attack, 0.6f },
 };
+constexpr PresetValue plateau[] = {
+    { splitMode, splitAnyNote }, { tune, 0.411f }, { pitch, 0.5892f }, { decay, 0.61914f },
+    { harmonics, 0.1f }, { pulse, 0.22f }, { noise, 0.08f }, { attack, 0.5f },
+    { eq, 0.34f }, { gateTime, 0.34f }, { compression, 0.046f }, { sweep, 30.0f },
+    { pitchHold, 15.0f }, { ampHold, 71.0f },
+};
+constexpr PresetValue thud[] = {
+    { splitMode, splitAnyNote }, { tune, 0.25f }, { pitch, 0.41713f }, { decay, 0.43316f },
+    { harmonics, 0.34f }, { pulse, 0.58f }, { noise, 0.24f }, { attack, 0.75f },
+    { eq, 0.18f }, { gateTime, 0.13f }, { compression, 0.13f }, { sweep, 43.0f },
+    { pitchHold, 16.0f }, { ampHold, 21.0f },
+};
+constexpr PresetValue tide[] = {
+    { splitMode, splitAnyNote }, { tune, 0.66f }, { pitch, 0.45711f }, { decay, 1.0f },
+    { harmonics, 0.13f }, { pulse, 0.8f }, { noise, 0.24f }, { attack, 0.7f },
+    { eq, 0.49f }, { gateTime, 0.46f }, { compression, 0.006f }, { sweep, 97.0f },
+    { pitchHold, 20.0f }, { ampHold, 580.0f }, { lfo1Wave, 4.0f }, { lfo1Int, 0.21f },
+    { lfo1Speed, 0.378f }, { lfo1Mode, 1.0f },
+};
 } // namespace presetValues
 
 #define MOONBASS_PRESET(name, key, list) Preset { name, key, list, (uint32_t) (sizeof (list) / sizeof (list[0])) }
@@ -81,6 +100,9 @@ inline const Preset presetTable[] = {
     MOONBASS_PRESET ("Zap", "zap", presetValues::zap),
     MOONBASS_PRESET ("Bass Line", "bass-line", presetValues::bassLine),
     MOONBASS_PRESET ("Pad Tunings", "pad-tunings", presetValues::padTunings),
+    MOONBASS_PRESET ("Plateau", "plateau", presetValues::plateau),
+    MOONBASS_PRESET ("Thud", "thud", presetValues::thud),
+    MOONBASS_PRESET ("Tide", "tide", presetValues::tide),
 };
 #undef MOONBASS_PRESET
 

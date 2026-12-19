@@ -4,7 +4,7 @@ MoonBass is an analog-style kick drum: a falling pitch sweep, a click and noise 
 
 ![The KICK page: the moon, PLAY, six controls and the pitch and amp graphs](kick.png)
 
-Interface version **0.2.2-sp16.4**. It has been tested in software only (ARM build under an emulator). It has not yet been run on an SP-16, so touch response and audio load on the unit are untested.
+The pictures show **0.2.2-sp16.4**. The new ENV tab follows CV 3-4. It has been tested in software only (ARM build under an emulator). It has not yet been run on an SP-16, so touch response and audio load on the unit are untested.
 
 ## Start playing
 
@@ -19,10 +19,10 @@ Interface version **0.2.2-sp16.4**. It has been tested in software only (ARM bui
 | --- | --- |
 | Moon (left) | Tap anywhere on it to play the kick. It squashes, flashes and sends out a shockwave on every hit, from the pads, the sequencer or the page. A harder hit draws a stronger wave. |
 | **PLAY** | Plays the kick, like the moon. It lights orange for a moment on every hit. |
-| Tabs (top right) | **KICK**, **TONE**, **METAL+KEYS**, **LFO 1**, **LFO 2**, **CV 1-2** and **CV 3-4**. Tap one to show its six controls. The six encoders follow the tab. |
-| Cards K1–K6 | The six controls of the tab: **K1–K3** on the top row, **K4–K6** below, the same order as the encoders. Each card shows the name, the value and a bar for where the value sits in its range. |
-| **PITCH** graph | The first 100 ms of the pitch sweep, from **Tune**, **Pitch** and any CV routed to them. |
-| **AMP** graph | The level over 400, 1000 or 2100 ms (auto-scaled to **Gate Time** + **Decay**), including **Compression**. |
+| Tabs (top right) | **KICK**, **TONE**, **METAL+KEYS**, **LFO 1**, **LFO 2**, **CV 1-2**, **CV 3-4** and **ENV**. Tap one to show its controls. The six encoders follow the tab. |
+| Cards K1–K6 | The cards follow the encoders, with **K1–K3** on the top row and **K4–K6** below. Blank cards have no assignment. Each card shows the name, the value and a bar for where the value sits in its range. |
+| **PITCH** graph | The first 100, 250 or 500 ms of the pitch sweep, from **Tune**, **Pitch**, their CV routes, **Pitch Hold** and **Sweep**. |
+| **AMP** graph | The level over 400, 1000, 2100 or 2700 ms (auto-scaled to **Gate Time** + **Amp Hold** + **Decay**), including **Compression**. |
 
 ## Touch and the selector
 
@@ -43,6 +43,17 @@ Interface version **0.2.2-sp16.4**. It has been tested in software only (ARM bui
 | **LFO 2** | Wave | Speed | Int | Dest | Mode | Clock |
 | **CV 1-2** | CV 1 Dest | CV 1 Amt | CV 1 In | CV 2 Dest | CV 2 Amt | CV 2 In |
 | **CV 3-4** | CV 3 Dest | CV 3 Amt | CV 3 In | CV 4 Dest | CV 4 Amt | CV 4 In |
+| **ENV** | Sweep | Pitch Hold | Amp Hold | — | — | — |
+
+### ENV
+
+| Control | What it does |
+| --- | --- |
+| K1 · Sweep | Set the pitch fall time constant from 5 to 100 ms. Higher values make the drop slower. |
+| K2 · Pitch Hold | Hold the starting pitch for 0–40 ms before the sweep begins. |
+| K3 · Amp Hold | Keep the body at full level for 0–600 ms after Gate Time, then start Decay. |
+
+Each change takes effect on the next hit. To reproduce the original envelope, use 20 ms for Sweep and zero for both holds.
 
 **Play** is on no encoder page: it is a button that springs back, so it belongs to the moon, **PLAY** and the selector. Every control is described in the [MoonBass README](https://github.com/hdslave/hdslave-MoonBass-Synth#controls); the parameters are the same as on the MPC Sample.
 
@@ -64,7 +75,7 @@ In this edition a new instance starts with Key Range at **All Keys**: every key 
 
 To play the kick from a keyboard, choose a range such as **C1-F3** (MIDI 36–65) with **Semitones**: MIDI 36 then plays the kick at its Pitch setting and each key above it a semitone higher. In that range key 60 plays **24 semitones (two octaves) above** Pitch, so a 50 Hz kick sounds at 200 Hz; have the track send C1 (MIDI 36) for the kick as set.
 
-Presets and saved projects keep their own Key Range, so check it after loading one. The Default preset and seven others use All Keys; Bass Line uses C1-F3 and Pad Tunings C1-C2.
+Presets and saved projects keep their own Key Range, so check it after loading one. The Default preset and ten others use All Keys; Bass Line uses C1-F3 and Pad Tunings C1-C2.
 
 ## Notes
 

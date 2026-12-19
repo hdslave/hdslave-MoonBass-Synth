@@ -1,5 +1,7 @@
 # hdslave MoonBass
 
+**Current release 0.2.3** with SP-16 build 0.2.3-sp16.1. Sweep, Pitch Hold and Amp Hold shape the kick independently. Plateau, Thud and Tide demonstrate the new envelopes.
+
 > **Work in progress.**
 
 **An analog-style kick drum synthesizer (ModBase 09 Mk I/II & MBase 11 style) as a CLAP plug-in for the Akai MPC Sample.**
@@ -21,11 +23,11 @@
 
 [![MoonBass on MPC Sample with callouts for its controls](docs/control-guides/mpc/overview.webp)](docs/control-guides/mpc/README.md)
 
-[![MoonBass on the SP-16: the moon, PLAY, seven tabs and the six controls of the KICK page](docs/control-guides/sp16/kick.png)](docs/control-guides/sp16/README.md)
+[![MoonBass on the SP-16: the moon, PLAY and the six controls of the KICK page](docs/control-guides/sp16/kick.png)](docs/control-guides/sp16/README.md)
 
 > **Desktop CLAP version (macOS & Windows):** A separate desktop CLAP build with all MPC screens on one interactive panel lives in [**`mac-clap/`**](mac-clap/) (`cd mac-clap && ./install-macos.sh`). Releases in this repo stay MPC Sample-only for now while the desktop builds are being finalized.
 
-Built for the Akai MPC Sample running [Melodee](https://github.com/keremimo/melodee-sample) / [hdslaveOS](https://github.com/hdslave/hdslaveOS) (64-bit ARM Linux, Cortex-A55). Hosts list it as **hdslave MoonBass** (id `com.hdslave.moonbass`). It models the Jomox ModBase 09 (Mk I and Mk II) and MBase 11 — all eight front-panel knobs plus every hidden menu, second-function, LFO, metal noise, and CV modulation parameter — organized across 14 pages on its reactive **Orbital Impact** screen.
+Built for the Akai MPC Sample running [Melodee](https://github.com/keremimo/melodee-sample) / [hdslaveOS](https://github.com/hdslave/hdslaveOS) (64-bit ARM Linux, Cortex-A55). Hosts list it as **hdslave MoonBass** (id `com.hdslave.moonbass`). It models the Jomox ModBase 09 (Mk I and Mk II) and MBase 11 — all eight front-panel knobs plus every hidden menu, second-function, LFO, metal noise, and CV modulation parameter — organized across 15 pages on its reactive **Orbital Impact** screen.
 
 One punchy voice, triggered by MIDI notes (pads, keys, host sequencer) or its built-in Play trigger.
 
@@ -119,7 +121,7 @@ In hdslaveOS, MoonBass draws a wireframe moon on Melodee’s Edit and Stage plug
 
 The harder the hit (velocity through Dynamics, and Accent), the bigger and brighter the wave, whatever the Gate Time; a soft hit throws a small, dim one, flattens the moon less and only warms it, and a hit that makes no sound draws nothing. A longer Decay makes it ring longer (240-560 ms; about 310 ms at the default). Fast rolls keep up to four waves going at once. Every colour is the page's own (the moon art's orange ramp and cream, the page's lilac) or a mix of two of them. `make page` builds `build/page`, which draws the page outside a host and renders a hit's frames (`build/page render DIR LEVEL STEP_MS COUNT`).
 
-The orange graph previews the first 100 ms of pitch sweep above the resting note. The violet graph shows the gate hold and amplitude decay, including the effect of Compression. Both graphs follow the patch and its CV settings. The amplitude graph’s time scale changes for long tails.
+The orange graph previews the pitch sweep over 100, 250 or 500 ms above the resting note. The violet graph shows the gate hold and amplitude decay, including the effect of Compression. Both graphs follow the patch and its CV settings. The amplitude graph’s time scale changes for long tails.
 
 ![A kick sends a shockwave around the moon on the Orbital Impact page](docs/orbital-impact.webp)
 
@@ -129,7 +131,7 @@ The interface uses Departure Mono by Helena Zhang. [Font license](licenses/OFL-d
 
 ## Pages
 
-MoonBass groups its 42 parameters into 14 pages. On page 4 the third slot shows the Play button, operated by pressing the encoder.
+MoonBass groups its 45 parameters into 15 pages. On page 4 the third slot shows the Play button, operated by pressing the encoder.
 
 | Page | Section | K1 | K2 | K3 |
 |---|---|---|---|---|
@@ -147,6 +149,7 @@ MoonBass groups its 42 parameters into 14 pages. On page 4 the third slot shows 
 | 12 | CV 2 | CV 2 Dest | CV 2 Amt | CV 2 In |
 | 13 | CV 3 | CV 3 Dest | CV 3 Amt | CV 3 In |
 | 14 | CV 4 | CV 4 Dest | CV 4 Amt | CV 4 In |
+| 15 | Envelope | Sweep | Pitch Hold | Amp Hold |
 
 Pages 1-3 are the panel's knobs in the hardware's order. Pages 6 and 8 put each LFO's wave, speed and intensity in the
 order the ModBase 09's lower knobs give them as a second function.
@@ -158,7 +161,7 @@ gives units where the manuals give them.
 
 | MoonBass | MBase 11 | ModBase 09 (Mk I, Mk II) | Range |
 |---|---|---|---|
-| Tune | Tune (knob) | Tune (knob) | +0 – +4 octaves: the pitch envelope's depth (attack 0, a fixed 20 ms decay). High: the 909's kick in the gut; low: softer, 808-like kicks and bass tones |
+| Tune | Tune (knob) | Tune (knob) | +0 – +4 octaves: the pitch envelope's depth (instant attack, 20 ms decay by default). High: the 909's kick in the gut; low: softer, 808-like kicks and bass tones |
 | Pitch | Pitch (knob) | Pitch (knob) | 10 Hz – 175 Hz: where the VCO settles once Tune's envelope has gone |
 | Decay | Decay (knob) | Decay (knob) | 30 ms – 2 s (the VCA's time to -60 dB, after the gate) |
 | Harmonics | Harmonics (knob) | Harmonics (knob) | 0 – 100 %: the sine bent toward a cusped (parabolic-segment) wave: harder, timpani-like, not a distortion |
@@ -187,11 +190,19 @@ gives units where the manuals give them.
 | CV n Amt | — | CV 1-4 Amt (red): -128 – 127 | -128 – +127: 5 V at +127 adds nearly the destination's whole range; negative subtracts |
 | CV n In | — | the CV 1-4 jacks (0-5 V) | 0 – 5 V: the jack's voltage, for the host to automate (a motion lane, a knob) |
 
+### Envelope
+
+A short click can lead a sustained kick. Set **Gate Time** for Pulse and Noise, then **Amp Hold** for the extra
+time at full level before Decay begins (0–600 ms). **Pitch Hold** keeps the opening pitch for 0–40 ms.
+**Sweep** sets how fast it falls after that, from 5 to 100 ms per time constant. These controls latch on each
+new hit. Projects saved without them use 20 ms for Sweep and zero for both holds.
+
 ### Taken at the hit
 
 As on the hardware (its CV list marks them "not realtime": the analog circuit takes them when it is triggered), a hit
 takes **Tune, Decay, Pulse, Noise, Attack, Metal Noise 1 and 2, Noise 2 Mask and Gate Time** as they are when it
-starts, from a knob or a CV alike. Changing one is heard from the next hit. **Pitch, Harmonics, EQ, Compression, Volume
+starts, from a knob or a CV alike. The new **Sweep, Pitch Hold and Amp Hold** controls also take effect on the next hit.
+**Pitch, Harmonics, EQ, Compression, Volume
 and the LFOs** move while a kick sounds.
 
 ### Notes and velocity
@@ -266,7 +277,7 @@ silences a track, so they must never move a parameter. Through the map those thr
 
 ## Presets
 
-Ten factory presets, inside the plug-in: Melodee lists them on the plug-in's PRESETS page (any host with CLAP preset
+Thirteen factory presets, inside the plug-in: Melodee lists them on the plug-in's PRESETS page (any host with CLAP preset
 discovery does). A preset sets every parameter; Default puts everything back (the ModBase 09's Preset Init).
 
 | Preset | What it is |
@@ -281,6 +292,9 @@ discovery does). A preset sets every parameter; Default puts everything back (th
 | Zap | LFO 1 as a one-shot Saw Down on Pitch: the tail drops away |
 | Bass Line | Key Range C1-F3 in Semitones from C1 (32.7 Hz), Harmonics up, a long decay: play it from the pads, − / + for another octave |
 | Pad Tunings | Key Range C1-C2, Linear: each pad a different tuning |
+| Plateau | A 15 ms high start drops toward 54 Hz. The body holds for 71 ms after the click. |
+| Thud | A short, low kick with a 16 ms pitch hold and a compressed tail. |
+| Tide | A slow pitch fall and a triangle LFO over a sustained body. |
 
 They are the patches the demo renders play: the tests load each preset and check it gives the same values and the
 same samples as the demo's list.
@@ -290,7 +304,7 @@ same samples as the demo's list.
 The manuals give the parameters, their order and what they do, and some ranges (Pitch 10-175 Hz, Decay up to 2 s,
 Gate Time 0.1-16 ms, the MBase 11's LFO at 41-290 BPM). The rest is chosen to match what they describe:
 
-- Tune: up to 4 octaves above Pitch, its envelope's fixed decay 20 ms.
+- Tune: up to 4 octaves above Pitch, a default time constant of 20 ms. The additional timing controls are original. The three new patches use pitch and energy envelopes measured from isolated kicks. The instrument generates every hit.
 - Decay's short end: 30 ms.
 - EQ: a one-pole low pass from 20 kHz to 150 Hz.
 - Harmonics: the cusped wave (parabola segments, harmonics falling as 1/n²) at the sine's fundamental level.
@@ -362,7 +376,7 @@ The tests load the plug-in through the CLAP API and check (about 879,000 checks)
 - the description, its features and ports;
 - every parameter's range, default and text both ways, its page (three to a page, one section each) and the documented
   range ends;
-- the screen’s 14 sets of knob bindings, pitch and amp graphs, pot pickup, host edits, audition wakeup and presses surviving a sleeping host, hit animation and idle redraws;
+- the screen’s 15 sets of knob bindings, pitch and amp graphs, pot pickup, host edits, audition wakeup and presses surviving a sleeping host, hit animation and idle redraws;
 - the shockwave, at every millisecond of a hit: a repeated paint touches nothing, a whole repaint equals the partial one, nothing outside the globe panel changes, it asks for frames only while it moves and ends on the resting pixels; a longer Decay rings longer, a full hit draws the same wave at the shortest and longest Gate Time, a soft hit draws less, a hit while the page was away shows nothing, a clock running backwards shows the resting globe until it catches up, and a roll of nine hits 25 ms apart ends at rest;
 - state save and load (and another version's state);
 - the presets, as preset discovery lists them and preset-load loads them;
@@ -423,7 +437,7 @@ The tests load the plug-in through the CLAP API and check (about 879,000 checks)
 `tests/unit.cpp` checks the metal noise generator by itself (33,780 checks): both generators off gives
 exactly nothing, the mask's counter-bit arithmetic, and a restart replaying the same frames to the bit.
 
-`tests/fingerprint.cpp` then renders 64 fixed scenarios:
+`tests/fingerprint.cpp` then renders 67 fixed scenarios:
 - each preset;
 - the bench's patches;
 - 24 random patches with notes, Play, controllers and knobs moving;
@@ -447,7 +461,7 @@ Keys (since sp16.2), so a DriftOS pad, which sends MIDI key 60, plays the kick a
 In place of Orbital Impact it draws a 780 × 285 page of its own
 (`src/screen_sp16.h`) through `org.sixteen.screen/2`, with dirty rectangles, `request_redraw` and `clap.timer-support`
 only while something moves, and keeps `org.sixteen.screen/1` beside it for older hosts. `clap.remote-controls` lists
-seven six-knob pages that follow the page's tabs (`suggest_page`); Play, a button that springs back, is on none of them
+eight pages of up to six knobs that follow the page's tabs (`suggest_page`); Play, a button that springs back, is on none of them
 (the moon, PLAY and the selector's push play the kick). How to use it: [the SP-16 guide](docs/control-guides/sp16/README.md).
 
 **Not yet run on an SP-16.** Everything below ran in software: the ARM build under qemu-arm as a Cortex-A9. Nobody has
@@ -472,7 +486,7 @@ tools/package-sp16.sh ~/src/sp16plugins build/MoonBass-sp16.clap build/MoonBass-
   `build/preview/data/driftos/Plugins/MoonBass.clap`.
 - `make sp16-test` runs `sp16-check-glibc`, then under qemu-arm as a Cortex-A9: the host tests (`tests/host.cpp`, about
   880,800 checks), the engine checks (`tests/unit.cpp`), the SP-16 page and its glue (`tests/sp16.cpp`, about 11,000
-  checks) and the ARM build's own fingerprint, `tests/fingerprint-sp16.txt` (the same 64 scenarios). GCC 11 for ARMv7
+  checks) and the ARM build's own fingerprint, `tests/fingerprint-sp16.txt` (the same 67 scenarios). GCC 11 for ARMv7
   gives other bits than the MPC's build, so none of its hashes matches `tests/fingerprint.txt`; within the ARM build,
   blocks of 1, 37 and 4096 frames give the same output to the bit. After a change meant to change the sound,
   `make sp16-fingerprint-update` rewrites the ARM hashes.

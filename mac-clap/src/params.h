@@ -13,7 +13,7 @@
 #include <strings.h>
 
 #ifndef MOONBASS_VERSION
-#define MOONBASS_VERSION "0.1.10"
+#define MOONBASS_VERSION "0.1.11"
 #endif
 
 namespace moonbass
@@ -28,13 +28,14 @@ enum : uint32_t
     lfo2Wave, lfo2Speed, lfo2Int, lfo2Dest, lfo2Mode, lfo2Clock,
     splitMode, pitchMode, dynamics,
     cv1Dest, cv1Amt, cv1In, cv2Dest, cv2Amt, cv2In, cv3Dest, cv3Amt, cv3In, cv4Dest, cv4Amt, cv4In,
+    sweep, pitchHold, ampHold,
     count
 };
 }
 
 enum class Kind : uint8_t { continuous, integer, choice, button };
 // How a value reads: what the knob does, for its text.
-enum class Unit : uint8_t { percent, tuneOct, pitchHz, decay, eqHz, gateMs, lfoHz, volts, signedInt, metal1, metal2, mask, choice, button };
+enum class Unit : uint8_t { percent, tuneOct, pitchHz, decay, eqHz, gateMs, lfoHz, volts, signedInt, metal1, metal2, mask, choice, button, ms };
 
 struct Param
 {
@@ -58,9 +59,9 @@ constexpr float pitchSpanOctaves = 4.12928302f; // log2 (pitchHighHz / pitchLowH
 inline float pitchHz (float k) { return pitchLowHz * std::exp2 (k * pitchSpanOctaves); }
 inline float pitchKnob (float hz) { return std::log2 (hz / pitchLowHz) / pitchSpanOctaves; }
 
-// Tune: the pitch envelope's depth (attack 0, a fixed decay), up to 4 octaves above Pitch at the hit.
+// Tune: the pitch envelope's depth (instant attack, adjustable hold and decay), up to 4 octaves above Pitch at the hit.
 constexpr float tuneOctavesMax = 4.0f;
-constexpr float tuneDecaySeconds = 0.020f; // the pitch envelope's time constant (fixed on the hardware)
+constexpr float defaultSweepMs = 20.0f; // also the time constant for pre-envelope states
 
 // Decay: the VCA's time to fall 60 dB, exponential, 30 ms to 2 s.
 constexpr float decayShortest = 0.030f, decayLongest = 2.0f;
@@ -175,6 +176,10 @@ inline constexpr Param paramTable[] = {
     CHOICE (cv4Dest, "CV 4 Dest", "CV 4", cvDestChoices, 0.0f),
     INT (cv4Amt, "CV 4 Amt", "CV 4", -128.0f, 127.0f, 0.0f, signedInt),
     CONT (cv4In, "CV 4 In", "CV 4", 0.0f, cvVoltsMax, 0.0f, volts),
+    // Milliseconds, independent of the noise gate. The original envelope is 20 / 0 / 0.
+    INT (sweep, "Sweep", "Envelope", 5.0f, 100.0f, defaultSweepMs, ms),
+    INT (pitchHold, "Pitch Hold", "Envelope", 0.0f, 40.0f, 0.0f, ms),
+    INT (ampHold, "Amp Hold", "Envelope", 0.0f, 600.0f, 0.0f, ms),
 };
 #undef CONT
 #undef INT
@@ -216,6 +221,7 @@ inline void formatParam (const Param& p, float v, char* text, uint32_t size)
     };
     switch (p.unit)
     {
+        case Unit::ms: std::snprintf (text, size, "%.0f ms", v); break;
         case Unit::percent: std::snprintf (text, size, "%.0f %%", v * 100.0f); break;
         case Unit::tuneOct: std::snprintf (text, size, "+%.2f oct", v * tuneOctavesMax); break;
         case Unit::pitchHz: hz (pitchHz (v)); break;

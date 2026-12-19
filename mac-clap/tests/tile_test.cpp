@@ -171,6 +171,11 @@ int main()
         Tile t;
         check (t.tiles != nullptr, "the tiles extension");
         if (! t.tiles) return 1;
+        hdslave_tile_hotspot_t slot {};
+        for (int k = 0; k < 3; ++k)
+            check (t.tiles->hit_test (t.plugin, 5, k * 107 + 50, 21, &slot)
+                   && slot.param_id == moonbass::ParamId::sweep + k, "the top row controls the three envelope times");
+        check (t.tiles->hit_test (t.plugin, 5, 44, 146, &slot) && slot.param_id == moonbass::ParamId::play, "kick pad is still playable");
         uint64_t ms = 1000;
         std::vector<uint32_t> rest;
         for (; ms < 2000; ms += 16) t.block (false), rest = t.paint (ms);

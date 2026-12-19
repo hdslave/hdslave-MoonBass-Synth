@@ -7,6 +7,8 @@ Separate desktop CLAP build of **hdslave MoonBass** for **FL Studio** (2024+) an
 - **Multi-Screen MPC Dashboard:** displays all of hdslave MoonBass's native MPC screens simultaneously on one resizable Retina/HiDPI panel (with the hardware `K1`–`K3` footer panels removed) and direct mouse, trackpad, and touch control over every parameter, plot, sequencer, and pad.
 - **Standalone from the MPC Sample build:** this directory is completely separate from the MPC Sample build in the repository root (`../src`, `../build.sh`). GitHub releases remain MPC Sample-only for now while the desktop builds are being finalized.
 
+On the last tile, the top row controls Sweep, Pitch Hold and Amp Hold. The trigger and X/Y pad stay below the CV controls. Try Plateau, Thud and Tide to hear the timing controls.
+
 Version 0.1.10 has the MPC build's load fixes (its 0.1.4 and 0.2.2). A state or preset loaded while MoonBass plays
 settles every glide at the next block: loading Volume 0 over a ringing kick is silence from that block, not a ~1 ms
 ease down. And a block that runs while a load is being written takes the whole load, settled, or none of it, even with

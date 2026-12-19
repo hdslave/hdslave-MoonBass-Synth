@@ -2,7 +2,7 @@
 // main thread. Built only with MOONBASS_SP16; the MPC build never includes it.
 //
 //   +----------------------------+  +------+------+------------+-------+-------+--------+--------+
-//   | MOONBASS            [PLAY] |  | KICK | TONE | METAL+KEYS | LFO 1 | LFO 2 | CV 1-2 | CV 3-4 |  the remote pages
+//   | MOONBASS            [PLAY] |  | KICK | TONE | METAL+KEYS | LFO 1 | LFO 2 | CV 1-2 | CV 3-4 | ENV |  the remote pages
 //   +----------------------------+  +--------------+--------------+--------------+
 //   |                            |  | K1 TUNE      | K2 PITCH     | K3 DECAY     |  the page's six encoders,
 //   |  the globe: the MPC page's |  | +2.00 oct    | 50.0 Hz      | 373 ms       |  one card each: drag to set,
@@ -228,6 +228,7 @@ inline constexpr RemotePage remotePages[] = {
     { "LFO 2", "LFO 2", { ParamId::lfo2Wave, ParamId::lfo2Speed, ParamId::lfo2Int, ParamId::lfo2Dest, ParamId::lfo2Mode, ParamId::lfo2Clock } },
     { "CV 1-2", "CV 1-2", { ParamId::cv1Dest, ParamId::cv1Amt, ParamId::cv1In, ParamId::cv2Dest, ParamId::cv2Amt, ParamId::cv2In } },
     { "CV 3-4", "CV 3-4", { ParamId::cv3Dest, ParamId::cv3Amt, ParamId::cv3In, ParamId::cv4Dest, ParamId::cv4Amt, ParamId::cv4In } },
+    { "Envelope", "ENV", { ParamId::sweep, ParamId::pitchHold, ParamId::ampHold, none, none, none } },
 };
 constexpr uint32_t remotePageCount = sizeof (remotePages) / sizeof (remotePages[0]);
 
@@ -453,7 +454,7 @@ public:
             if (shown[id] == v) continue;
             shown[id] = v;
             const bool cv = id >= ParamId::cv1Dest && id <= ParamId::cv4In;
-            graphsChanged |= cv || id == ParamId::pitch || id == ParamId::tune || id == ParamId::gateTime || id == ParamId::decay || id == ParamId::compression;
+            graphsChanged |= cv || id == ParamId::sweep || id == ParamId::pitchHold || id == ParamId::ampHold || id == ParamId::pitch || id == ParamId::tune || id == ParamId::gateTime || id == ParamId::decay || id == ParamId::compression;
             for (int k = 0; k < 6; ++k) cardChanged[k] |= remotePages[tab].ids[k] == id;
         }
 
@@ -701,16 +702,18 @@ private:
     }
 
     // The patch's envelopes at its base pitch (the MPC page's graphs): the pitch's excursion above the resting note
-    // over 100 ms; the level with the gate's hold and Compression's cut, over 400, 1000 or 2100 ms.
+    // and the level with the gate, extra hold and Compression. Each graph scales with its envelope.
     void drawEnvelope (const Canvas& c, const Rect& area, bool pitch) const
     {
         const Ink colour = pitch ? ink::orange : ink::lilac;
         const float tune = withCv (ParamId::tune, CvDest::tune) * tuneOctavesMax;
         const float hz = pitchHz (withCv (ParamId::pitch, CvDest::pitch));
         const float decayMs = 1000.0f * decaySeconds (withCv (ParamId::decay, CvDest::decay));
-        const float gate = gateMs (shown[ParamId::gateTime]);
+        const float gate = gateMs (shown[ParamId::gateTime]) + shown[ParamId::ampHold];
+        const float sweep = shown[ParamId::sweep], hold = shown[ParamId::pitchHold];
         const float cut = 0.9f * withCv (ParamId::compression, CvDest::compression);
-        const int span = pitch ? 100 : (decayMs + gate <= 400 ? 400 : (decayMs + gate <= 1000 ? 1000 : 2100));
+        const int span = pitch ? (hold + 4 * sweep <= 100 ? 100 : (hold + 4 * sweep <= 250 ? 250 : 500))
+                               : (decayMs + gate <= 400 ? 400 : (decayMs + gate <= 1000 ? 1000 : (decayMs + gate <= 2100 ? 2100 : 2700)));
         const float rangeHz = std::max (150.0f, hz * (std::exp2 (tune) - 1.0f));
 
         c.box (area.x, area.y, area.w, area.h, ink::base);
@@ -728,7 +731,7 @@ private:
             const float ms = (float) (i * span) / (float) gw;
             float level;
             if (pitch)
-                level = hz * (std::exp2 (tune * std::exp (-ms / (1000.0f * tuneDecaySeconds))) - 1.0f) / rangeHz;
+                level = hz * (std::exp2 (tune * std::exp (-std::max (ms - hold, 0.0f) / sweep)) - 1.0f) / rangeHz;
             else
                 level = std::max (0.0f, (std::exp (-6.90775528f * std::max (ms - gate, 0.0f) / decayMs) - cut) / (1.0f - cut));
             const float x = (float) (x0 + i), y = (float) (y0 + gh) - 1.0f - std::clamp (level, 0.0f, 1.0f) * (float) (gh - 2);

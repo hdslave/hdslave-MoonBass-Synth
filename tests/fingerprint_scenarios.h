@@ -161,6 +161,15 @@ std::vector<Scenario> scenarios()
         }
     }
     list.push_back (midi);
+    for (const char* key : { "plateau", "thud", "tide" })
+    {
+        Scenario s;
+        s.name = std::string ("preset-") + key;
+        s.preset = key;
+        s.seconds = 3.0;
+        s.events = { note (0, 36), note (96000, 36, 0.5), note (100000, 36) };
+        list.push_back (s);
+    }
     return list;
 }
 } // namespace

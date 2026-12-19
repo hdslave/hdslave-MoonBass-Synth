@@ -2,7 +2,7 @@
 
 Shape the pitch sweep, click and tail of a kick, then add metallic noise, modulation or virtual CV.
 
-Interface version **0.2.1**. Use Minus and Plus to change banks. K1–K3 turn the three pictured controls. Push the encoder to audition a kick.
+The pictures show **0.2.1**. The new Envelope bank follows Virtual CV 4. Use Minus and Plus to change banks. K1–K3 turn the three pictured controls. Push the encoder to audition a kick.
 
 [![MoonBass on MPC Sample with labeled controls](overview.webp)](overview.webp)
 
@@ -16,8 +16,8 @@ Interface version **0.2.1**. Use Minus and Plus to change banks. K1–K3 turn th
 | Kick body | Push the wheel to audition. The moon reacts to the hit. |
 | Tune | K1 sets the starting height of the fast pitch envelope. |
 | Pitch | K2 sets the frequency where the sweep settles. |
-| Page number | Minus and Plus move through the 14 banks of three controls. |
-| Pitch trace | The upper graph previews the first 100 ms of pitch sweep. |
+| Page number | Minus and Plus move through the 15 banks of three controls. The last bank adjusts Sweep, Pitch Hold and Amp Hold. |
+| Pitch trace | The upper graph previews the first 100, 250 or 500 ms of pitch sweep. |
 | Amplitude trace | The lower graph shows the gate and decay. K3 sets Decay on page 1. |
 
 </details>
@@ -184,5 +184,15 @@ Interface version **0.2.1**. Use Minus and Plus to change banks. K1–K3 turn th
 | K3 · CV 4 In | Turn the virtual CV input to move its destination. |
 
 </details>
+
+## Bank 15 · Envelope
+
+| Control | What it does |
+| --- | --- |
+| K1 · Sweep | Set the pitch fall time constant from 5 to 100 ms. Higher values make the drop slower. |
+| K2 · Pitch Hold | Hold the starting pitch for 0–40 ms before the sweep begins. |
+| K3 · Amp Hold | Keep the body at full level for 0–600 ms after Gate Time, then start Decay. |
+
+Each change takes effect on the next hit. To reproduce the original envelope, use 20 ms for Sweep and zero for both holds.
 
 [Back to the project README](../../../README.md)
