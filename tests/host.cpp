@@ -2531,6 +2531,7 @@ void testRetryAfterHostValue()
     }
 }
 
+#ifndef MOONBASS_SP16 // the MPC's page; tests/sp16.cpp does the same on the SP-16's
 // A page edit and the host's own value (a knob, automation) for one parameter, in one block and in one flush: the host's
 // is the newer, so the plug-in plays it and never tells the host the page's. The first control of every page.
 void testPageAndHost()
@@ -2580,6 +2581,7 @@ void testPageAndHost()
     other.render (128, 128, l, r, stopped, [&] (uint64_t, uint32_t, Events& e) { e.param (0, eq, 0.5); }, &out);
     CHECK (out.values.size() == 1 && out.count (other.id ("Tune"), other.value ("Tune")) == 1);
 }
+#endif
 
 // A state or preset loaded while Play's refused release waits does not lose it: the next block sends it.
 void testLoadKeepsRelease()
@@ -2690,7 +2692,9 @@ int main (int argc, char** argv)
     testScreenReportRetry();
 #endif
     testRetryAfterHostValue();
+#ifndef MOONBASS_SP16
     testPageAndHost();
+#endif
     testLoadKeepsRelease();
     testReleaseBeforeNextPress();
     if (argc > 3)
