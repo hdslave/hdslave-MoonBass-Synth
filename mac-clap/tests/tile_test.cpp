@@ -88,6 +88,7 @@ struct Tile
 struct Told
 {
     std::vector<uint32_t> times;
+    std::vector<clap_id> ids; // the parameters' values among them
     bool refuse = false;
 };
 bool toldPush (const clap_output_events_t* list, const clap_event_header_t* h)
@@ -95,6 +96,7 @@ bool toldPush (const clap_output_events_t* list, const clap_event_header_t* h)
     auto* told = static_cast<Told*> (list->ctx);
     if (told->refuse) return false;
     told->times.push_back (h->time);
+    if (h->type == CLAP_EVENT_PARAM_VALUE) told->ids.push_back (reinterpret_cast<const clap_event_param_value_t*> (h)->param_id);
     return true;
 }
 struct Inputs
@@ -157,6 +159,39 @@ void testOutputTimes()
     check (std::is_sorted (told.times.begin(), told.times.end()), "the output events are in time order");
     check (std::all_of (told.times.begin(), told.times.end(), [] (uint32_t t) { return t <= 255; }),
            "the output events are inside the block");
+    // The Melodee page's edit of a parameter the host sets in the same block: the host's value is the newer, so the
+    // page's is not told. An edit of another parameter than the host's is.
+    const auto* screen = static_cast<const melodee_screen_t*> (plugin->get_extension (plugin, MELODEE_SCREEN_CLAP));
+    const auto* params = static_cast<const clap_plugin_params_t*> (plugin->get_extension (plugin, CLAP_EXT_PARAMS));
+    check (screen && params, "the page and the parameters");
+    const melodee_screen_input_t wheel { MELODEE_SCREEN_WHEEL, 1, 0 };
+    auto edited = [&] { // the page's edit: which parameter it moved
+        std::vector<double> before (params->count (plugin)), after (before.size());
+        clap_param_info_t info {};
+        for (int pass = 0; pass < 2; ++pass)
+        {
+            for (uint32_t i = 0; i < before.size(); ++i)
+                params->get_info (plugin, i, &info), params->get_value (plugin, info.id, &(pass ? after : before)[i]);
+            if (! pass) check (screen->input (plugin, &wheel), "the wheel edits the page's row");
+        }
+        for (uint32_t i = 0; i < before.size(); ++i)
+            if (before[i] != after[i]) return params->get_info (plugin, i, &info), info;
+        check (false, "the page's edit moved a parameter");
+        return info;
+    };
+    const auto row = edited();
+    Inputs own, another;
+    own.param (0, row.id, row.min_value);
+    told.ids.clear();
+    block (own);
+    double now = -1.0;
+    params->get_value (plugin, row.id, &now);
+    check (now == row.min_value && told.ids.empty(), "the page's older value is not told after the host's own");
+    edited();
+    another.param (0, row.id == moonbass::ParamId::tune ? moonbass::ParamId::decay : moonbass::ParamId::tune, 0.5);
+    told.ids.clear();
+    block (another);
+    check (told.ids == std::vector<clap_id> { row.id }, "the page's value is told beside another parameter's");
     plugin->stop_processing (plugin);
     plugin->deactivate (plugin);
     plugin->destroy (plugin);

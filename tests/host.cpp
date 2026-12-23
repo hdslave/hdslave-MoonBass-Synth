@@ -2531,6 +2531,56 @@ void testRetryAfterHostValue()
     }
 }
 
+// A page edit and the host's own value (a knob, automation) for one parameter, in one block and in one flush: the host's
+// is the newer, so the plug-in plays it and never tells the host the page's. The first control of every page.
+void testPageAndHost()
+{
+    Instance a;
+    const auto* page = static_cast<const melodee_screen_t*> (a.plugin->get_extension (a.plugin, MELODEE_SCREEN_CLAP));
+    CHECK (page != nullptr);
+    if (! page) return;
+    std::vector<float> l, r;
+    int edits = 0;
+    for (int k = 0; k < 15; ++k)
+    {
+        uint32_t ids[3];
+        page->controls (a.plugin, ids);
+        clap_param_info info {};
+        for (uint32_t i = 0; i < a.params->count (a.plugin); ++i)
+            if (a.params->get_info (a.plugin, i, &info) && info.id == ids[0]) break;
+        for (const bool viaFlush : { false, true })
+        {
+            const auto now = [&] { double v = 0.0; CHECK (a.params->get_value (a.plugin, ids[0], &v)); return v; };
+            const double before = now();
+            const melodee_screen_input_t wheel { MELODEE_SCREEN_WHEEL, before == info.max_value ? -1 : 1, 0 };
+            CHECK (page->input (a.plugin, &wheel));
+            const double dialled = now(), hosts = dialled == info.min_value ? info.max_value : info.min_value;
+            if (dialled != before) ++edits;
+            OutEvents out;
+            Events host;
+            host.param (0, ids[0], hosts);
+            if (viaFlush)
+                a.params->flush (a.plugin, &host.in, &out.out);
+            else
+                a.render (128, 128, l, r, stopped, [&] (uint64_t, uint32_t, Events& e) { e.param (0, ids[0], hosts); }, &out);
+            a.render (128 * 4, 128, l, r, stopped, {}, &out);
+            CHECK (now() == hosts);
+            CHECK ((out.countOf (ids[0]) ? out.lastOf (ids[0]) : hosts) == hosts); // told nothing: the host's own value
+        }
+        const melodee_screen_input_t next { MELODEE_SCREEN_STEP, 1, 0 };
+        CHECK (page->input (a.plugin, &next));
+    }
+    CHECK (edits == 30);
+    // the host's value for another parameter takes nothing from the page's
+    const melodee_screen_input_t wheel { MELODEE_SCREEN_WHEEL, 3, 0 };
+    Instance other;
+    CHECK (page->input (other.plugin, &wheel));
+    OutEvents out;
+    const auto eq = other.id ("EQ");
+    other.render (128, 128, l, r, stopped, [&] (uint64_t, uint32_t, Events& e) { e.param (0, eq, 0.5); }, &out);
+    CHECK (out.values.size() == 1 && out.count (other.id ("Tune"), other.value ("Tune")) == 1);
+}
+
 // A state or preset loaded while Play's refused release waits does not lose it: the next block sends it.
 void testLoadKeepsRelease()
 {
@@ -2640,6 +2690,7 @@ int main (int argc, char** argv)
     testScreenReportRetry();
 #endif
     testRetryAfterHostValue();
+    testPageAndHost();
     testLoadKeepsRelease();
     testReleaseBeforeNextPress();
     if (argc > 3)

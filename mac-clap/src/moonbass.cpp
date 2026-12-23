@@ -192,13 +192,30 @@ void report (Plugin& p, const clap_output_events* out, uint32_t time, int row, d
     if (p.refusedReports && (out || p.active)) askToReport (p);
 }
 
+// The rows the host sets in this call's events.
+[[gnu::cold, gnu::noinline]] uint64_t hostRows (const clap_input_events* in)
+{
+    static_assert (paramCount <= 64);
+    uint64_t rows = 0;
+    for (uint32_t i = 0, count = in ? in->size (in) : 0; i < count; ++i)
+    {
+        const auto* e = in->get (in, i);
+        if (e->space_id != CLAP_CORE_EVENT_SPACE_ID || e->type != CLAP_EVENT_PARAM_VALUE) continue;
+        const int row = paramIndex (reinterpret_cast<const clap_event_param_value*> (e)->param_id);
+        if (row >= 0) rows |= uint64_t (1) << row;
+    }
+    return rows;
+}
+
 // Page edits are recordable parameter events, sent at the start of a block or flush. A full output queue keeps them
-// for the next one, which the plug-in asks for.
-void sendPageValues (Plugin& p, const clap_output_events* out)
+// for the next one, which the plug-in asks for. A value the host sets in the same call (`in`, still to be applied) is
+// the newer one: the page's is dropped, or the host would show it while the engine plays the host's.
+void sendPageValues (Plugin& p, const clap_input_events* in, const clap_output_events* out)
 {
     static_assert (paramCount <= 64);
     if (!out || !p.outgoing.load (std::memory_order_relaxed)) return;
     uint64_t rows = p.outgoing.exchange (0, std::memory_order_acquire);
+    rows &= ~hostRows (in);
     bool refused = false;
     while (rows)
     {
@@ -327,7 +344,7 @@ void handle (Plugin& p, const clap_event_header* e, const clap_output_events* ou
 void paramsFlush (const clap_plugin* plugin, const clap_input_events* in, const clap_output_events* out)
 {
     auto& p = of (plugin);
-    sendPageValues (p, out);
+    sendPageValues (p, in, out);
     if (p.refusedReports & buttonRows) // kept releases first, before the flush's own events
         resendReports (p, out, 0, buttonRows);
     bool changed = false;
@@ -619,7 +636,7 @@ clap_process_status pluginProcess (const clap_plugin* plugin, const clap_process
         }
     }
 
-    sendPageValues (p, process->out_events);
+    sendPageValues (p, process->in_events, process->out_events);
     if (p.refusedReports & buttonRows) // rare: kept releases first, at frame 0, before the block's own events
         resendReports (p, process->out_events, 0, buttonRows);
 

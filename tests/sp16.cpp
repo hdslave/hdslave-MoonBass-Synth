@@ -1016,6 +1016,48 @@ void testOverflowOrdering()
     }
 }
 
+// A page edit still to be told and the host's own value for it: the host's is the newer, so its value is what plays and
+// the page's is neither told nor applied, whether the call sends the queue, is refused, or takes no output (a block, a
+// flush); the gestures still go, in pairs.
+void testHostValueOverQueued()
+{
+    for (int how = 0; how < 4; ++how)
+    {
+        Instance a;
+        a.open();
+        const clap_id pitch = a.page (0)[1], decay = a.page (0)[2];
+        CHECK (drag (a, 1, 40));
+        CHECK (drag (a, 2, 40)); // another control, which the host leaves alone
+        const double decay0 = a.get (decay);
+        a.out.room = how == 1 ? 0 : how == 3 ? 1 : -1;
+        const std::vector<std::pair<clap_id, double>> hosts { { pitch, (double) 0.05f } };
+        if (how == 2) a.flush (hosts);
+        else a.block ({}, hosts);
+        a.out.room = -1;
+        auto told = a.out.list;
+        a.out.list.clear();
+        for (const auto& t : a.drain()) told.push_back (t);
+        CHECK (balanced (told) && a.get (decay) > decay0);
+        CHECK (std::none_of (told.begin(), told.end(), [&] (const Told& t) { return t.type == CLAP_EVENT_PARAM_VALUE && t.id == pitch; }));
+        CHECK (a.get (pitch) == (double) 0.05f);
+    }
+    // one that waited beside the full queue
+    Instance a;
+    a.open();
+    const clap_id pitch = a.page (0)[1], decay = a.page (0)[2];
+    const int x = cardX (1), y = cardY (1);
+    a.touch (SIXTEEN_TOUCH_DOWN, x, y);
+    for (int i = 0; i < 400; ++i) a.touch (SIXTEEN_TOUCH_MOVE, x, y - 20 - (i % 80));
+    a.touch (SIXTEEN_TOUCH_UP, x, y - 60);
+    CHECK (drag (a, 2, 40));
+    a.block ({}, { { decay, (double) 0.05f } });
+    const auto told = a.out.list;
+    CHECK (std::none_of (told.begin(), told.end(), [&] (const Told& t) { return t.type == CLAP_EVENT_PARAM_VALUE && t.id == decay; }));
+    CHECK (std::any_of (told.begin(), told.end(), [&] (const Told& t) { return t.type == CLAP_EVENT_PARAM_VALUE && t.id == pitch; }));
+    a.block();
+    CHECK (a.get (decay) == (double) 0.05f);
+}
+
 // 3. Touch edits do not trigger hostParams->rescan; preset loads do.
 void testNoRescanOnTouch()
 {
@@ -1192,6 +1234,7 @@ int main (int argc, char** argv)
     testRedraws();
     testHostScreenSyncAndHeldValue();
     testOverflowOrdering();
+    testHostValueOverQueued();
     testNoRescanOnTouch();
     testTouchDownCancelHighlight();
     testResetActivateAndInactiveApply();

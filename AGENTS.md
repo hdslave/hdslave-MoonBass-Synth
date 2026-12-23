@@ -18,7 +18,7 @@ Read `../AGENTS.md`, then `../Workflow/plugins.md` and `../Workflow/host-facts.m
 - `./build.sh` builds the plug-in in a Linux arm64 container (image `melodee-builder`, Colima VM `melodee`). It runs `make all test`: the host tests in `tests/host.cpp` and the sound's fingerprint. Pass make targets to run others, for example `./build.sh sanitize` (ASan and UBSan over the unit and host tests).
 - `tools/bench.sh` counts the instructions of a 128-frame block with callgrind. A block is about 4.8 M cycles on one of the MPC's Cortex-A55 cores.
 - Check the build's own exit code: `./build.sh | grep …` hides a failure.
-- **The SP-16 edition** (`0.2.3-sp16.2`, README "Build for SP-16"): the same sources with `MOONBASS_SP16`, its page in `src/screen_sp16.h`. `MOONBASS_IMAGE=sp16-toolchain:gcc11-egl ./build.sh -j2 sp16-test sp16-preview` builds and tests it under qemu-arm; `tools/package-sp16.sh` makes the stick ZIP. Its hashes are `tests/fingerprint-sp16.txt`, kept apart from the MPC's. Keep SP-16 code behind the define: the MPC's `build/MoonBass.clap` must stay the same to the byte (compare its SHA-256 with a build of the commit before). Not yet run on an SP-16.
+- **The SP-16 edition** (`0.2.4-sp16.2`, README "Build for SP-16"): the same sources with `MOONBASS_SP16`, its page in `src/screen_sp16.h`. `MOONBASS_IMAGE=sp16-toolchain:gcc11-egl ./build.sh -j2 sp16-test sp16-preview` builds and tests it under qemu-arm; `tools/package-sp16.sh` makes the stick ZIP. Its hashes are `tests/fingerprint-sp16.txt`, kept apart from the MPC's. Keep SP-16 code behind the define: the MPC's `build/MoonBass.clap` must stay the same to the byte (compare its SHA-256 with a build of the commit before). Not yet run on an SP-16.
 
 ## Rules
 

@@ -461,6 +461,20 @@ struct SafeOutputEvents
     clap_output_events_t asClapList() { return clap_output_events_t { this, tryPushCb }; }
 };
 
+// Whether the host's own events of this call set `id` after `time`. The plug-in ends on that value, so an older one from
+// the panel or a controller is not told to the host: its knob and readout would stay on it.
+bool hostSetsAfter (const clap_input_events_t* in, uint32_t count, clap_id id, uint32_t time)
+{
+    for (uint32_t i = 0; i < count; ++i)
+    {
+        const auto* h = in->get (in, i);
+        if (h && h->time > time && h->space_id == CLAP_CORE_EVENT_SPACE_ID && h->type == CLAP_EVENT_PARAM_VALUE
+            && reinterpret_cast<const clap_event_param_value_t*> (h)->param_id == id)
+            return true;
+    }
+    return false;
+}
+
 void drainUiAndMidiEvents (DesktopPlugin& dp, MergedInputEvents& merged, const clap_input_events_t* in, SafeOutputEvents& out)
 {
     merged.reset (in);
@@ -482,7 +496,8 @@ void drainUiAndMidiEvents (DesktopPlugin& dp, MergedInputEvents& merged, const c
         else if (uev.generation == dp.editGeneration.load (std::memory_order_acquire))
         {
             merged.addInjected (0, uev.paramId, uev.value);
-            out.pushParamValue (0, uev.paramId, uev.value);
+            if (!hostSetsAfter (in, merged.hostCount, uev.paramId, 0))
+                out.pushParamValue (0, uev.paramId, uev.value);
         }
     }
 
@@ -515,7 +530,8 @@ void drainUiAndMidiEvents (DesktopPlugin& dp, MergedInputEvents& merged, const c
         double v = p.minVal + (double (val) / 127.0) * p.range();
         if (p.isStepped()) v = std::clamp (std::round (v), p.minVal, p.maxVal);
         merged.addInjected (h->time, mappedId, v);
-        out.pushParamValue (h->time, mappedId, v);
+        if (!hostSetsAfter (in, merged.hostCount, mappedId, h->time))
+            out.pushParamValue (h->time, mappedId, v);
     }
 
     merged.finish();
@@ -645,7 +661,7 @@ bool CLAP_ABI wrapStateSave (const clap_plugin_t* p, const clap_ostream_t* strea
     return true;
 }
 
-bool CLAP_ABI wrapStateLoad (const clap_plugin_t* p, const clap_istream_t* stream)
+bool loadDesktopState (const clap_plugin_t* p, const clap_istream_t* stream)
 {
     auto& dp = of (p);
     if (!dp.innerState) return false;
@@ -697,6 +713,26 @@ bool CLAP_ABI wrapStateLoad (const clap_plugin_t* p, const clap_istream_t* strea
     if (ok)
         dp.markAllDirty();
     return ok;
+}
+
+// The host loaded a state (a project, a copied instance, its own preset): every value it holds may have moved, so it
+// is told to read them again (rescan VALUES) on its next main-thread callback, as after a preset the panel loads.
+// The state is not marked dirty: it is the one the host just gave, and it replaces a change still waiting to be
+// reported (a panel preset pick whose callback has not come yet). That is dropped before the load, so a change made
+// after it is kept, and put back if the load fails.
+bool CLAP_ABI wrapStateLoad (const clap_plugin_t* p, const clap_istream_t* stream)
+{
+    auto& dp = of (p);
+    const bool waiting = dp.pendingStateDirty.exchange (false, std::memory_order_acq_rel);
+    if (!loadDesktopState (p, stream))
+    {
+        if (waiting)
+            dp.pendingStateDirty.store (true, std::memory_order_release);
+        return false;
+    }
+    dp.pendingRescanFlags.fetch_or (CLAP_PARAM_RESCAN_VALUES, std::memory_order_acq_rel);
+    scheduleMainThreadFlush (&dp);
+    return true;
 }
 
 const clap_plugin_state_t kWrapStateExt { wrapStateSave, wrapStateLoad };

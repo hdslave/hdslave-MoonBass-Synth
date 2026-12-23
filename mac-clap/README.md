@@ -9,6 +9,11 @@ Separate desktop CLAP build of **hdslave MoonBass** for **FL Studio** (2024+) an
 
 On the last tile, the top row controls Sweep, Pitch Hold and Amp Hold. The trigger and X/Y pad stay below the CV controls. Try Plateau, Thud and Tide to hear the timing controls.
 
+After 0.1.11, for the next version: a panel edit or a learned controller, and a value the host sets later in the same
+block for that parameter, left the host showing the older value while MoonBass played the host's. The host is no longer
+told the older one (the MPC build's 0.2.4 fix). And after a state the host loads, it is asked to read the values again.
+`host_test` checks both.
+
 Version 0.1.10 has the MPC build's load fixes (its 0.1.4 and 0.2.2). A state or preset loaded while MoonBass plays
 settles every glide at the next block: loading Volume 0 over a ringing kick is silence from that block, not a ~1 ms
 ease down. And a block that runs while a load is being written takes the whole load, settled, or none of it, even with
