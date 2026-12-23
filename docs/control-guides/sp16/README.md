@@ -1,10 +1,10 @@
 # hdslave MoonBass for SP-16
 
-MoonBass is an analog-style kick drum: a falling pitch sweep, a click and noise at the attack, a decaying tail, metallic noise, two LFOs and four virtual CV inputs. This SP-16 edition has the same sound engine, parameters, presets and saved state as the MPC Sample build.
+MoonBass is an analog-style kick drum: a falling pitch sweep, a click and noise at the attack, a decaying tail, metallic noise, two LFOs and four virtual CV inputs. This SP-16 edition has the same sound engine, parameters, presets and saved state as MoonBass on other devices.
 
 ![The KICK page: the moon, PLAY, six controls and the pitch and amp graphs](kick.png)
 
-The pictures show **0.2.2-sp16.4**. The new ENV tab follows CV 3-4. It has been tested in software only (ARM build under an emulator). It has not yet been run on an SP-16, so touch response and audio load on the unit are untested.
+This guide is for **0.2.3-sp16.2**. The ENV tab follows CV 3-4. The plug-in has been tested in software only (ARM build under an emulator). It has not yet been run on an SP-16, so touch response and audio load on the unit are untested.
 
 ## Start playing
 
@@ -19,8 +19,8 @@ The pictures show **0.2.2-sp16.4**. The new ENV tab follows CV 3-4. It has been 
 | --- | --- |
 | Moon (left) | Tap anywhere on it to play the kick. It squashes, flashes and sends out a shockwave on every hit, from the pads, the sequencer or the page. A harder hit draws a stronger wave. |
 | **PLAY** | Plays the kick, like the moon. It lights orange for a moment on every hit. |
-| Tabs (top right) | **KICK**, **TONE**, **METAL+KEYS**, **LFO 1**, **LFO 2**, **CV 1-2**, **CV 3-4** and **ENV**. Tap one to show its controls. The six encoders follow the tab. |
-| Cards K1–K6 | The cards follow the encoders, with **K1–K3** on the top row and **K4–K6** below. Blank cards have no assignment. Each card shows the name, the value and a bar for where the value sits in its range. |
+| Tabs (top right) | **KICK**, **TONE**, **METAL+KEYS**, **LFO 1**, **LFO 2**, **CV 1-2**, **CV 3-4** and **ENV**. Tap one to show its controls. The six encoders follow the tab. Tap the lit tab again to bring them back to it from another page. |
+| Cards | One for each encoder: **1–3** on the top row and **4–6** below. Blank cards have no assignment. Each card shows the name, the value and a bar for where the value sits in its range. |
 | **PITCH** graph | The first 100, 250 or 500 ms of the pitch sweep, from **Tune**, **Pitch**, their CV routes, **Pitch Hold** and **Sweep**. |
 | **AMP** graph | The level over 400, 1000, 2100 or 2700 ms (auto-scaled to **Gate Time** + **Amp Hold** + **Decay**), including **Compression**. |
 
@@ -28,13 +28,13 @@ The pictures show **0.2.2-sp16.4**. The new ENV tab follows CV 3-4. It has been 
 
 - Drag a card **up or right** to raise its value, **down or left** to lower it. The first movement picks the direction. The card keeps its parameter until you lift your finger, even if you slide across another one, and it has a lilac outline while you drag.
 - A continuous control (Tune, Decay, Speed and so on) covers its whole range in 160 pixels of drag. A control with up to 17 steps (the choices, and Noise 2 Mask) moves one step every 12 pixels. Metal Noise 1 and 2 (500 settings) and the CV amounts (256) cover their range in 160 pixels, in whole steps; use the encoders for single steps.
-- Tap a choice (**Wave**, **Dest**, **Mode**, **Clock**, **Key Range**, **Pitch Mode** or a **CV Dest**) to step to its next setting; after the last it starts again from the first. A tap on any other card changes nothing.
+- Tap a choice (**Wave**, **Dest**, **Mode**, **Clock**, **Key Range**, **Pitch Mode** or a **CV Dest**) to step to its next setting; after the last it starts again from the first. A tap still counts when the finger drifts up to 25 pixels; further than that it is a drag. A tap on any other card changes nothing.
 - Turn the selector to move between tabs. Press it to play the kick.
 - The hardware encoders and the touch screen edit the same values. Every finished drag or tap marks the project as changed, so a save keeps it.
 
 ## Pages
 
-| Tab | K1 | K2 | K3 | K4 | K5 | K6 |
+| Tab | Encoder 1 | Encoder 2 | Encoder 3 | Encoder 4 | Encoder 5 | Encoder 6 |
 | --- | --- | --- | --- | --- | --- | --- |
 | **KICK** | Tune | Pitch | Decay | Harmonics | Pulse | Noise |
 | **TONE** | Attack | EQ | Volume | Gate Time | Compression | — |
@@ -49,13 +49,13 @@ The pictures show **0.2.2-sp16.4**. The new ENV tab follows CV 3-4. It has been 
 
 | Control | What it does |
 | --- | --- |
-| K1 · Sweep | Set the pitch fall time constant from 5 to 100 ms. Higher values make the drop slower. |
-| K2 · Pitch Hold | Hold the starting pitch for 0–40 ms before the sweep begins. |
-| K3 · Amp Hold | Keep the body at full level for 0–600 ms after Gate Time, then start Decay. |
+| Encoder 1 · Sweep | Set the pitch fall time constant from 5 to 100 ms. Higher values make the drop slower. |
+| Encoder 2 · Pitch Hold | Hold the starting pitch for 0–40 ms before the sweep begins. |
+| Encoder 3 · Amp Hold | Keep the body at full level for 0–600 ms after Gate Time, then start Decay. |
 
 Each change takes effect on the next hit. To reproduce the original envelope, use 20 ms for Sweep and zero for both holds.
 
-**Play** is on no encoder page: it is a button that springs back, so it belongs to the moon, **PLAY** and the selector. Every control is described in the [MoonBass README](https://github.com/hdslave/hdslave-MoonBass-Synth#controls); the parameters are the same as on the MPC Sample.
+**Play** is on no encoder page: it is a button that springs back, so it belongs to the moon, **PLAY** and the selector. Every control is described in the [MoonBass README](https://github.com/hdslave/hdslave-MoonBass-Synth#controls).
 
 ![The TONE page: its sixth place is empty](tone.png)
 
@@ -71,7 +71,7 @@ Each change takes effect on the next hit. To reproduce the original envelope, us
 
 MoonBass can set the kick's pitch from the key it is played with, as the original hardware does. **Key Range** (on **METAL+KEYS**) chooses which keys count, from the range's lowest key up; **Pitch Mode** chooses how far each key moves it.
 
-In this edition a new instance starts with Key Range at **All Keys**: every key plays the kick exactly as set. A DriftOS PLUGIN track sends MIDI key 60 for a pad with no transposition, so the pads play the kick at its **Pitch** setting. (The MPC edition starts on **C1-F3**, the range of its pads.)
+In this edition a new instance starts with Key Range at **All Keys**: every key plays the kick exactly as set. A DriftOS PLUGIN track sends MIDI key 60 for a pad with no transposition, so the pads play the kick at its **Pitch** setting.
 
 To play the kick from a keyboard, choose a range such as **C1-F3** (MIDI 36–65) with **Semitones**: MIDI 36 then plays the kick at its Pitch setting and each key above it a semitone higher. In that range key 60 plays **24 semitones (two octaves) above** Pitch, so a 50 Hz kick sounds at 200 Hz; have the track send C1 (MIDI 36) for the kick as set.
 
