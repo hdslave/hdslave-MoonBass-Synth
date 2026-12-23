@@ -550,3 +550,6 @@ octaves above the Pitch setting ([guide](docs/control-guides/sp16/README.md#whic
 Copy `build/MoonBass.clap` to `Melodee/Plugins/hdslave/hdslave MoonBass.clap` on the card (or the staged card's
 folder), then pick it on an empty track: Stage, Plugin, hdslave, hdslave MoonBass. It needs only libc and libm, glibc 2.35 or
 newer (the MPC has 2.39).
+
+Copy `assets/picker.png` beside it as `hdslave MoonBass.png`: hdslaveOS 1.1 shows it in the Plug-ins picker. Other hosts
+ignore it.
