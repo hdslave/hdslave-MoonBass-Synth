@@ -277,13 +277,31 @@ void report (Plugin& p, const clap_output_events* out, uint32_t time, int row, d
     if (p.refusedReports && (out || p.active)) askToReport (p);
 }
 
+// The rows the host sets in this call's events.
+[[gnu::cold, gnu::noinline]] uint64_t hostRows (const clap_input_events* in)
+{
+    static_assert (paramCount <= 64);
+    uint64_t rows = 0;
+    for (uint32_t i = 0, count = in ? in->size (in) : 0; i < count; ++i)
+    {
+        const auto* e = in->get (in, i);
+        if (e->space_id != CLAP_CORE_EVENT_SPACE_ID || e->type != CLAP_EVENT_PARAM_VALUE) continue;
+        const int row = paramIndex (reinterpret_cast<const clap_event_param_value*> (e)->param_id);
+        if (row >= 0) rows |= uint64_t (1) << row;
+    }
+    return rows;
+}
+
 // Page edits are recordable parameter events, sent at the start of a block or flush. A full output queue keeps them
-// for the next one, which the plug-in asks for.
-void sendPageValues (Plugin& p, const clap_output_events* out)
+// for the next one, which the plug-in asks for. A value the host sets in the same call (`in`, still to be applied) is
+// the newer one: the page's is dropped, or the host would show it while the engine plays the host's. (An edit made
+// after the rows are taken waits for the next call.)
+void sendPageValues (Plugin& p, const clap_input_events* in, const clap_output_events* out)
 {
     static_assert (paramCount <= 64);
     if (!out || !p.outgoing.load (std::memory_order_relaxed)) return;
     uint64_t rows = p.outgoing.exchange (0, std::memory_order_acquire);
+    rows &= ~hostRows (in);
     bool refused = false;
     while (rows)
     {
@@ -301,11 +319,21 @@ void sendPageValues (Plugin& p, const clap_output_events* out)
 #ifdef MOONBASS_SP16
 // The SP-16 page's queued edits, told to the host at the start of a block or flush, and applied on the audio
 // thread. Refused, the rest waits, in order, for the next call, which is asked for. Overflow edits (outgoing16) wait
-// until queue16 finishes draining so ordering is preserved.
-void send16 (Plugin& p, const clap_output_events* out)
+// until queue16 finishes draining so ordering is preserved. Values the host sets in the same call (`in`) are newer than
+// all of them: those rows' are dropped, sent or not, and the gestures around them still go.
+void send16 (Plugin& p, const clap_input_events* in, const clap_output_events* out)
 {
     uint32_t r = p.queue16Read.load (std::memory_order_relaxed);
     const uint32_t w = p.queue16Write.load (std::memory_order_acquire);
+    if (r != w || p.outgoing16.load (std::memory_order_relaxed))
+        if (const uint64_t rows = hostRows (in))
+        {
+            for (uint32_t i = r; i != w; ++i)
+                if (auto& e = p.queue16[i % Plugin::queue16Size]; e.type == CLAP_EVENT_PARAM_VALUE && e.id != CLAP_INVALID_ID
+                                                                  && (rows >> paramIndex (e.id) & 1u))
+                    e.id = CLAP_INVALID_ID;
+            p.outgoing16.fetch_and (~rows, std::memory_order_acq_rel);
+        }
     if (out == nullptr)
         return;
     const uint16_t generation = p.generation16.load (std::memory_order_acquire);
@@ -315,7 +343,7 @@ void send16 (Plugin& p, const clap_output_events* out)
         bool told;
         if (e.type == CLAP_EVENT_PARAM_VALUE)
         {
-            if (e.generation != generation) // queued before a load: the load's value stands
+            if (e.generation != generation || e.id == CLAP_INVALID_ID) // queued before a load, or the host's own value
                 continue;
             told = tellHost (out, 0, e.id, e.value);
             if (told)
@@ -500,11 +528,11 @@ void paramsFlush (const clap_plugin* plugin, const clap_input_events* in, const 
 {
     auto& p = of (plugin);
 #ifdef MOONBASS_SP16
-    send16 (p, out);
+    send16 (p, in, out);
     if (p.queue16Read.load (std::memory_order_relaxed) == p.queue16Write.load (std::memory_order_acquire))
-        sendPageValues (p, out);
+        sendPageValues (p, in, out);
 #else
-    sendPageValues (p, out);
+    sendPageValues (p, in, out);
 #endif
     if (p.refusedReports & buttonRows) // kept releases first, before the flush's own events
         resendReports (p, out, 0, buttonRows);
@@ -1018,11 +1046,11 @@ clap_process_status pluginProcess (const clap_plugin* plugin, const clap_process
     }
 
 #ifdef MOONBASS_SP16
-    send16 (p, process->out_events);
+    send16 (p, process->in_events, process->out_events);
     if (p.queue16Read.load (std::memory_order_relaxed) == p.queue16Write.load (std::memory_order_acquire))
-        sendPageValues (p, process->out_events);
+        sendPageValues (p, process->in_events, process->out_events);
 #else
-    sendPageValues (p, process->out_events);
+    sendPageValues (p, process->in_events, process->out_events);
 #endif
     if (p.refusedReports & buttonRows) // rare: kept releases first, at frame 0, before the block's own events
         resendReports (p, process->out_events, 0, buttonRows);

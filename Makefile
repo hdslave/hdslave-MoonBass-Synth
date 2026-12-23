@@ -95,7 +95,7 @@ page: $(OUT)/page
 #                       ARM build's own fingerprint (tests/fingerprint-sp16.txt: another compiler, other bits)
 #   make sp16-preview   an arm64 Linux copy for DriftOS's Mac preview: build/preview/data/driftos/Plugins/MoonBass.clap
 #   make sp16-fingerprint-update   tests/fingerprint-sp16.txt from the ARM build, after a change meant to change the sound
-SP16_VERSION := 0.2.3-sp16.1
+SP16_VERSION := 0.2.4-sp16.1
 SP16_CXX ?= arm-linux-gnueabi-g++
 SP16_OPT := -O3 -march=armv7-a -mtune=cortex-a9 -mfpu=neon -mfloat-abi=softfp -ffp-contract=fast -fno-math-errno -fno-trapping-math
 SP16_FLAGS := -DMOONBASS_SP16 -DMOONBASS_VERSION='"$(SP16_VERSION)"' -Ithird_party/sp16plugins
