@@ -34,6 +34,7 @@ const clap_plugin_descriptor descriptor {
     features,
 };
 
+#ifndef MOONBASS_SP16
 // The pads as Melodee reads them from a plug-in's library: with this, a plug-in track on MoonBass plays its pads as
 // keys 36-51 (pads A01-A16) whatever the track's octave or key, names them on the Keys page, and - / + move the bank
 // (B 52-67, C 68-83, D 84-99). Every key plays a kick (Engine::note). Kept in the binary by padsJson() below.
@@ -52,6 +53,7 @@ const char* padsJson()
     const char* volatile json = padMapJson;
     return json;
 }
+#endif
 
 struct Plugin
 {
@@ -63,8 +65,10 @@ struct Plugin
     std::atomic<bool> mainChanged { false }; // the main thread wrote values (a state, a preset, a flush): look at them
     float applied[paramCount] {};
     Engine engine;
-    Screen screen;
+#ifndef MOONBASS_SP16
+    Screen screen; // Melodee's page and its host side: the SP-16 build has neither
     const melodee_screen_host_t* hostScreen = nullptr;
+#endif
     const clap_host_params* hostParams = nullptr;
     std::atomic<uint64_t> outgoing { 0 }; // the rows the page edited, a bit a row: the host is still to be told
     // Press age is counted in audio frames, never wall time: framesDone is the frames processed so far (the
@@ -140,13 +144,14 @@ void clearRedraw16 (const Plugin& p)
 }
 #endif
 
+#ifdef MOONBASS_SP16
+void requestPaint (const Plugin& p) { askRedraw16 (p); }
+#else
 void requestPaint (const Plugin& p, uint32_t flags = 0)
 {
     if (p.hostScreen && p.hostScreen->redraw) p.hostScreen->redraw (p.host, flags);
-#ifdef MOONBASS_SP16
-    askRedraw16 (p);
-#endif
 }
+#endif
 
 // Parameters --------------------------------------------------------------------------------------------------
 
@@ -867,8 +872,10 @@ const clap_plugin_note_ports noteExtension { noteCount, noteGet };
 bool pluginInit (const clap_plugin* plugin)
 {
     auto& p = of (plugin);
+#ifndef MOONBASS_SP16
     (void) padsJson();
     p.hostScreen = static_cast<const melodee_screen_host_t*> (p.host->get_extension (p.host, MELODEE_SCREEN_CLAP_HOST));
+#endif
     p.hostParams = static_cast<const clap_host_params*> (p.host->get_extension (p.host, CLAP_EXT_PARAMS));
 #ifdef MOONBASS_SP16
     const auto* screen16 = static_cast<const sixteen_host_screen_t*> (p.host->get_extension (p.host, SIXTEEN_EXT_SCREEN_HOST));
@@ -1084,13 +1091,14 @@ clap_process_status pluginProcess (const clap_plugin* plugin, const clap_process
     if (p.refusedReports) // rare: kept values after the block's own events, at its last frame
         finishReports (p, process->out_events, lastFrame);
     p.framesDone.store (blockStart + (int64_t) frames, std::memory_order_release);
+#ifndef MOONBASS_SP16
     if (p.hostScreen && (p.valuesMoved || p.hits.load (std::memory_order_relaxed) != p.engine.hitCount()))
     {
         p.hitStrength.store (p.engine.lastHitStrength(), std::memory_order_relaxed);
         p.hits.store (p.engine.hitCount(), std::memory_order_release);
         requestPaint (p);
     }
-#ifdef MOONBASS_SP16
+#else
     // The SP-16 page: the hits it shows and the values it draws, whatever host draws it (v1 hosts never ask).
     if (p.valuesMoved || p.hits.load (std::memory_order_relaxed) != p.engine.hitCount())
     {
@@ -1105,6 +1113,7 @@ clap_process_status pluginProcess (const clap_plugin* plugin, const clap_process
     return CLAP_PROCESS_CONTINUE;
 }
 
+#ifndef MOONBASS_SP16
 // Melodee's page ---------------------------------------------------------------------------------------------
 bool screenDraw (const void* plugin, const melodee_screen_frame_t* c)
 {
@@ -1161,8 +1170,7 @@ void screenControls (const void* plugin, uint32_t ids[3])
     of (static_cast<const clap_plugin*> (plugin)).screen.knobs (ids);
 }
 const melodee_screen_t screenExtension { screenDraw, screenInput, screenControls };
-
-#ifdef MOONBASS_SP16
+#else
 // The SP-16 page: org.sixteen.screen/2 and /1, the remote-controls pages, the timer ---------------------------
 constexpr uint32_t frameMs16 = 33; // the timer's period; it asks for a frame only while something moves
 
@@ -1309,8 +1317,9 @@ const void* pluginExtension (const clap_plugin*, const char* id)
     if (std::strcmp (id, SIXTEEN_EXT_SCREEN_V1) == 0) return &screen16V1Extension;
     if (std::strcmp (id, CLAP_EXT_REMOTE_CONTROLS) == 0 || std::strcmp (id, CLAP_EXT_REMOTE_CONTROLS_COMPAT) == 0) return &remoteExtension16;
     if (std::strcmp (id, CLAP_EXT_TIMER_SUPPORT) == 0) return &timerExtension16;
-#endif
+#else
     if (std::strcmp (id, MELODEE_SCREEN_CLAP) == 0) return &screenExtension;
+#endif
     if (std::strcmp (id, CLAP_EXT_PARAMS) == 0) return &paramsExtension;
     if (std::strcmp (id, CLAP_EXT_STATE) == 0) return &stateExtension;
     if (std::strcmp (id, CLAP_EXT_AUDIO_PORTS) == 0) return &audioExtension;

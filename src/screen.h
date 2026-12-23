@@ -1,7 +1,10 @@
-// Orbital Impact. Drawing and navigation are confined to Melodee's screen thread.
+// Orbital Impact. Drawing and navigation are confined to Melodee's screen thread. The SP-16 build takes the inks and
+// the moon from here and has a page of its own (screen_sp16.h).
 #pragma once
 
+#ifndef MOONBASS_SP16
 #include "melodee_screen.h"
+#endif
 #include "params.h"
 #include "ui/orbital_art.h"
 #include "ui/raster.h"
@@ -98,6 +101,7 @@ constexpr MoonPixels unpackMoon()
 inline constexpr MoonPixels moonPixels = unpackMoon();
 static_assert (moonRuns.fits, "a moon row with more runs than MoonRuns::most: raise it");
 
+#ifndef MOONBASS_SP16
 class Screen
 {
     using Ink = hdui::Ink;
@@ -408,4 +412,5 @@ public:
         return drew;
     }
 };
+#endif
 } // namespace moonbass

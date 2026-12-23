@@ -10,6 +10,9 @@
 #include "../src/melodee_screen.h"
 
 #include <clap/clap.h>
+#ifdef MOONBASS_SP16
+#include <sixteen/screen.h>
+#endif
 
 #include <algorithm>
 #include <cmath>
@@ -44,7 +47,7 @@ const LoadHook loadHook { [] (const clap_host*, int step) { if (loadPoint) loadP
 
 // The host side: log, and the two a preset load tells (counted); the plug-in must cope without the rest.
 int rescans = 0, presetsLoaded = 0, presetErrors = 0;
-int paints = 0, processRequests = 0, flushes = 0;
+int paints = 0, processRequests = 0, flushes = 0, screenAsked = 0;
 const void* hostExtension (const clap_host*, const char* id)
 {
     if (std::strcmp (id, "hdslave.test.load-point") == 0) return &loadHook;
@@ -55,8 +58,9 @@ const void* hostExtension (const clap_host*, const char* id)
         [] (const clap_host*, uint32_t, const char*, const char*, int32_t, const char*) { ++presetErrors; },
         [] (const clap_host*, uint32_t, const char*, const char*) { ++presetsLoaded; },
     };
+    // Melodee's screen, offered to the SP-16 build too, which must not ask for it (testSp16Only).
     static const melodee_screen_host_t screen { [] (const void*, uint32_t) { ++paints; } };
-    if (std::strcmp (id, MELODEE_SCREEN_CLAP_HOST) == 0) return &screen;
+    if (std::strcmp (id, MELODEE_SCREEN_CLAP_HOST) == 0) return ++screenAsked, &screen;
     if (std::strcmp (id, CLAP_EXT_LOG) == 0) return &log;
     if (std::strcmp (id, CLAP_EXT_PARAMS) == 0) return &params;
     if (std::strcmp (id, CLAP_EXT_PRESET_LOAD) == 0) return &presetLoad;
@@ -988,6 +992,25 @@ void testBanks()
         CHECK (same (with (0, 36), with (0, key)));
 }
 
+#ifdef MOONBASS_SP16
+// Nothing of Melodee's in the SP-16 build: no drum map or page name in the library, no such page, no question about it.
+void testSp16Only (const char* path)
+{
+    FILE* f = std::fopen (path, "rb");
+    CHECK (f != nullptr);
+    if (f == nullptr) return;
+    std::string bytes;
+    char buffer[65536];
+    for (size_t n; (n = std::fread (buffer, 1, sizeof (buffer), f)) > 0;)
+        bytes.append (buffer, n);
+    std::fclose (f);
+    for (const char* text : { "pad_layout", "melodee.screen", "sample.screen" })
+        CHECK (bytes.find (text) == std::string::npos);
+    screenAsked = 0;
+    Instance a;
+    CHECK (a.plugin->get_extension (a.plugin, MELODEE_SCREEN_CLAP) == nullptr && screenAsked == 0);
+}
+#else
 // The drum map in the library, as Melodee finds it: an object starting {"pad_layout":"drums", sixteen levels, each a
 // name and a note, the notes 36-51 once each.
 void testPadMap (const char* path)
@@ -1026,6 +1049,7 @@ void testPadMap (const char* path)
         found += json.find ("\"name\":\"Kick " + std::to_string (k - 35) + "\",\"note\":" + std::to_string (k) + "}") != std::string::npos;
     CHECK (found == 16);
 }
+#endif
 
 void testDynamicsAndPlay()
 {
@@ -1710,18 +1734,33 @@ void testBounded()
                 }
     }
 }
-// Exercise the extension through the built CLAP, including a host that skips silent blocks.
+
+// The page's own press of the kick: the wheel's push on Melodee's page, the selector's on the SP-16's.
+bool pressOnPage (Instance& a)
+{
+#ifdef MOONBASS_SP16
+    const auto* page = static_cast<const sixteen_plugin_screen_t*> (a.plugin->get_extension (a.plugin, SIXTEEN_EXT_SCREEN));
+    if (page == nullptr) return false;
+    page->on_open (a.plugin, SIXTEEN_SCREEN_DEFAULT_WIDTH, SIXTEEN_SCREEN_DEFAULT_HEIGHT);
+    const bool taken = page->selector_push (a.plugin);
+    page->on_close (a.plugin);
+    return taken;
+#else
+    const auto* page = static_cast<const melodee_screen_t*> (a.plugin->get_extension (a.plugin, MELODEE_SCREEN_CLAP));
+    const melodee_screen_input_t push { MELODEE_SCREEN_PUSH, 0, 0 };
+    return page != nullptr && page->input (a.plugin, &push);
+#endif
+}
+
 // A load drops a page press still waiting for the audio thread: Push alone sounds the kick, Push then a preset load
 // before the next block stays silent.
 void testPushThenLoad()
 {
     auto peakAfterPush = [] (bool load) {
         Instance a;
-        const auto* page = static_cast<const melodee_screen_t*> (a.plugin->get_extension (a.plugin, MELODEE_SCREEN_CLAP));
         std::vector<float> l, r;
         a.render (128 * 4, 128, l, r, stopped);
-        const melodee_screen_input_t push { MELODEE_SCREEN_PUSH, 0, 0 };
-        CHECK (page != nullptr && page->input (a.plugin, &push));
+        CHECK (pressOnPage (a));
         if (load) CHECK (a.loadPreset ("default"));
         a.render (12000, 128, l, r, stopped);
         float peak = 0.0f;
@@ -1732,6 +1771,8 @@ void testPushThenLoad()
     CHECK (peakAfterPush (true) == 0.0f);
 }
 
+#ifndef MOONBASS_SP16
+// Exercise the extension through the built CLAP, including a host that skips silent blocks.
 void testScreen()
 {
     Instance a;
@@ -1994,6 +2035,7 @@ void testShockwave()
         CHECK (draw (p) && memory == rest && ! draw (p));
     }
 }
+#endif
 
 // An event stamped past the block (a host's mistake) is applied at the block's end; anything it makes the plug-in
 // tell the host must still carry a time inside the block.
@@ -2026,9 +2068,7 @@ void testPressWithPlay()
         a.setup (patch);
         std::vector<float> l, r;
         a.render (100, 128, l, r, stopped); // Play lands at frame 101, not on an 8-frame tick
-        const auto* page = static_cast<const melodee_screen_t*> (a.plugin->get_extension (a.plugin, MELODEE_SCREEN_CLAP));
-        const melodee_screen_input_t push { MELODEE_SCREEN_PUSH, 0, 0 };
-        CHECK (page != nullptr && page->input (a.plugin, &push));
+        CHECK (pressOnPage (a));
         a.render (24000, 128, viaPress, r, playing);
     }
     {
@@ -2419,6 +2459,7 @@ void testControllerRetry()
     CHECK (out.values.size() == 1 && out.count (tune, 1.0) == 1 && out.plainAt (tune, 127));
 }
 
+#ifndef MOONBASS_SP16
 // A value the page set, refused: the plug-in asks to be run again (not active, flushed), and the next call sends it.
 // Not active, a flush with no queue keeps it and asks for nothing.
 void testScreenReportRetry()
@@ -2460,6 +2501,7 @@ void testScreenReportRetry()
         if (! active) goActive (a);
     }
 }
+#endif
 
 // A refused report never lands after the host's own newer value. A controller sets Tune and the queue refuses its
 // report; in the next call (a block, or a flush) the host sets Tune itself at frame 0, with room in the queue. The
@@ -2554,8 +2596,10 @@ int main (int argc, char** argv)
     factory = static_cast<const clap_plugin_factory*> (entry->get_factory (CLAP_PLUGIN_FACTORY_ID));
     testDescription();
     testParameters();
+#ifndef MOONBASS_SP16 // Melodee's page (the SP-16's: tests/sp16.cpp)
     testScreen();
     testShockwave();
+#endif
     testPushThenLoad();
     testState();
     testPresets (argv[2]);
@@ -2569,7 +2613,11 @@ int main (int argc, char** argv)
     testTakenAtTheHit();
     testKeyRangeAndPitchMode();
     testBanks();
+#ifdef MOONBASS_SP16
+    testSp16Only (argv[1]);
+#else
     testPadMap (argv[1]);
+#endif
     testDynamicsAndPlay();
     testSameFrame();
     testChoke();
@@ -2588,7 +2636,9 @@ int main (int argc, char** argv)
     testNullFlushNoLoop();
     testFlushRelease();
     testControllerRetry();
+#ifndef MOONBASS_SP16
     testScreenReportRetry();
+#endif
     testRetryAfterHostValue();
     testLoadKeepsRelease();
     testReleaseBeforeNextPress();
