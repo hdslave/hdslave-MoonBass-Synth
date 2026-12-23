@@ -461,6 +461,20 @@ struct SafeOutputEvents
     clap_output_events_t asClapList() { return clap_output_events_t { this, tryPushCb }; }
 };
 
+// Whether the host's own events of this call set `id` after `time`. The plug-in ends on that value, so an older one from
+// the panel or a controller is not told to the host: its knob and readout would stay on it.
+bool hostSetsAfter (const clap_input_events_t* in, uint32_t count, clap_id id, uint32_t time)
+{
+    for (uint32_t i = 0; i < count; ++i)
+    {
+        const auto* h = in->get (in, i);
+        if (h && h->time > time && h->space_id == CLAP_CORE_EVENT_SPACE_ID && h->type == CLAP_EVENT_PARAM_VALUE
+            && reinterpret_cast<const clap_event_param_value_t*> (h)->param_id == id)
+            return true;
+    }
+    return false;
+}
+
 void drainUiAndMidiEvents (DesktopPlugin& dp, MergedInputEvents& merged, const clap_input_events_t* in, SafeOutputEvents& out)
 {
     merged.reset (in);
@@ -482,7 +496,8 @@ void drainUiAndMidiEvents (DesktopPlugin& dp, MergedInputEvents& merged, const c
         else if (uev.generation == dp.editGeneration.load (std::memory_order_acquire))
         {
             merged.addInjected (0, uev.paramId, uev.value);
-            out.pushParamValue (0, uev.paramId, uev.value);
+            if (!hostSetsAfter (in, merged.hostCount, uev.paramId, 0))
+                out.pushParamValue (0, uev.paramId, uev.value);
         }
     }
 
@@ -515,7 +530,8 @@ void drainUiAndMidiEvents (DesktopPlugin& dp, MergedInputEvents& merged, const c
         double v = p.minVal + (double (val) / 127.0) * p.range();
         if (p.isStepped()) v = std::clamp (std::round (v), p.minVal, p.maxVal);
         merged.addInjected (h->time, mappedId, v);
-        out.pushParamValue (h->time, mappedId, v);
+        if (!hostSetsAfter (in, merged.hostCount, mappedId, h->time))
+            out.pushParamValue (h->time, mappedId, v);
     }
 
     merged.finish();

@@ -901,6 +901,147 @@ bool testQueuedPanelEdits (const clap_plugin_t* plug, const hdslave_desktop_debu
     return ok;
 }
 
+// The host's own value stands. A panel edit, or a mapped controller, and a value the host sets later in the same block for
+// that parameter: the plug-in ends on the host's, so the host must not be told the older one (its knob and readout would
+// stay on it). A value set no later than the edit, or another parameter's, leaves the report as it was.
+bool testHostValueStands (const clap_plugin_factory_t* factory, const char* pluginId)
+{
+    bool ok = true;
+    auto check = [&] (bool c, const char* what) {
+        if (!c) std::fprintf (stderr, "FAIL: the host's value stands: %s\n", what), ok = false;
+    };
+    StrictHostCtx ctx {};
+    clap_host_t host { CLAP_VERSION, &ctx, "hdslave-strict-host", "hdslave", "", "1.0.0",
+                       hostGetExtension, hostRequestRestart, hostRequestProcess, hostRequestCallback };
+    ctx.expectedHost = &host;
+    const clap_plugin_t* plug = factory->create_plugin (factory, &host, pluginId);
+    if (!plug || !plug->init (plug)) return false;
+    const auto* params = static_cast<const clap_plugin_params_t*> (plug->get_extension (plug, CLAP_EXT_PARAMS));
+    const auto* state = static_cast<const clap_plugin_state_t*> (plug->get_extension (plug, CLAP_EXT_STATE));
+    const auto* dbg = static_cast<const hdslave_desktop_debug_api_t*> (plug->get_extension (plug, "com.hdslave.desktop.debug/1"));
+    if (!params || !state || !dbg || !plug->activate (plug, 48000.0, 1, 512) || !plug->start_processing (plug)) return false;
+
+    // One block: the host's events in, what it is told out.
+    union Any { clap_event_header_t header; clap_event_param_value_t param; clap_event_midi_t midi; };
+    std::vector<Any> events;
+    struct Told
+    {
+        std::vector<std::pair<clap_id, double>> values;
+        int open = 0;
+        bool unpaired = false;
+        static bool CLAP_ABI push (const clap_output_events_t* l, const clap_event_header_t* h)
+        {
+            auto* t = static_cast<Told*> (l->ctx);
+            if (h->space_id != CLAP_CORE_EVENT_SPACE_ID) return true;
+            if (h->type == CLAP_EVENT_PARAM_VALUE)
+            {
+                const auto* v = reinterpret_cast<const clap_event_param_value_t*> (h);
+                t->values.push_back ({ v->param_id, v->value });
+            }
+            t->open += (h->type == CLAP_EVENT_PARAM_GESTURE_BEGIN) - (h->type == CLAP_EVENT_PARAM_GESTURE_END);
+            t->unpaired |= t->open < 0 || t->open > 1;
+            return true;
+        }
+    } told;
+    auto param = [&] (uint32_t time, clap_id id, double v) {
+        Any a;
+        std::memset (&a, 0, sizeof (a));
+        a.param.header = { sizeof (clap_event_param_value_t), time, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_PARAM_VALUE, 0 };
+        a.param.param_id = id;
+        a.param.note_id = a.param.port_index = a.param.channel = a.param.key = -1;
+        a.param.value = v;
+        events.push_back (a);
+    };
+    constexpr uint8_t cc = 20; // no plug-in here has a use of its own for it
+    auto controller = [&] (uint32_t time, uint8_t v) {
+        Any a;
+        std::memset (&a, 0, sizeof (a));
+        a.midi.header = { sizeof (clap_event_midi_t), time, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_MIDI, 0 };
+        a.midi.data[0] = 0xb0, a.midi.data[1] = cc, a.midi.data[2] = v;
+        events.push_back (a);
+    };
+    auto block = [&] {
+        float l[256] {}, r[256] {};
+        float* outs[2] = { l, r };
+        clap_audio_buffer_t buffer { outs, nullptr, 2, 0, 0 };
+        const clap_input_events_t in { &events,
+            [] (const clap_input_events_t* e) { return (uint32_t) static_cast<const std::vector<Any>*> (e->ctx)->size(); },
+            [] (const clap_input_events_t* e, uint32_t i) { return &(*static_cast<const std::vector<Any>*> (e->ctx))[i].header; } };
+        const clap_output_events_t out { &told, Told::push };
+        told.values.clear();
+        clap_process_t proc {};
+        proc.frames_count = 256;
+        proc.audio_outputs = &buffer;
+        proc.audio_outputs_count = 1;
+        proc.in_events = &in;
+        proc.out_events = &out;
+        plug->process (plug, &proc);
+        events.clear();
+        check (told.open == 0 && !told.unpaired, "a gesture left open");
+    };
+    auto value = [&] (clap_id id) { double v = -1.0; params->get_value (plug, id, &v); return v; };
+    auto toldOf = [&] (clap_id id) { int n = 0; for (const auto& v : told.values) n += v.first == id; return n; };
+
+    // Two continuous parameters: `a`, which the panel edits, and `b`.
+    std::vector<clap_param_info_t> knobs;
+    for (uint32_t i = 0; i < params->count (plug); ++i)
+    {
+        clap_param_info_t info {};
+        if (params->get_info (plug, i, &info) && (info.flags & CLAP_PARAM_IS_AUTOMATABLE) != 0
+            && (info.flags & (CLAP_PARAM_IS_STEPPED | CLAP_PARAM_IS_READONLY | CLAP_PARAM_IS_HIDDEN)) == 0)
+            knobs.push_back (info);
+    }
+    if (knobs.size() < 2) return false;
+    const clap_param_info_t a = knobs[0], b = knobs[1];
+    bool high = false;
+    auto edit = [&] { high = !high; dbg->panel_set (plug, a.id, high ? a.max_value : a.min_value); };
+    auto mid = [&] (const clap_param_info_t& p, double at) { return p.min_value + at * (p.max_value - p.min_value); };
+    auto is = [&] (const clap_param_info_t& p, double v) { return std::fabs (value (p.id) - v) <= 1.0e-6 * (p.max_value - p.min_value); };
+    auto lastIsValue = [&] { return !told.values.empty() && std::fabs (told.values.back().second - value (a.id)) <= 1.0e-6 * (a.max_value - a.min_value); };
+
+    edit();
+    param (100, a.id, mid (a, 0.4));
+    block();
+    check (is (a, mid (a, 0.4)) && toldOf (a.id) == 0, "a panel edit, then the host's value in the block");
+    edit();
+    param (100, b.id, mid (b, 0.4));
+    block();
+    check (is (b, mid (b, 0.4)) && toldOf (a.id) > 0 && lastIsValue(), "a panel edit, and the host's value of another parameter");
+    edit();
+    param (0, a.id, mid (a, 0.4));
+    block();
+    check (toldOf (a.id) == 0 ? is (a, mid (a, 0.4)) : lastIsValue(), "a panel edit, and the host's value on the first frame");
+
+    // A controller mapped to `a`, as a saved project holds it: the last 128 words of the desktop state.
+    MemStream saved;
+    clap_ostream_t os { &saved, MemStream::write };
+    check (state->save (plug, &os) && saved.data.size() > 512, "state save");
+    if (saved.data.size() <= 512) return false;
+    const uint32_t target = a.id;
+    std::memcpy (saved.data.data() + saved.data.size() - 512 + 4 * cc, &target, 4);
+    clap_istream_t is2 { &saved, MemStream::read };
+    check (state->load (plug, &is2), "state load");
+    block();
+    controller (10, 127);
+    param (100, a.id, mid (a, 0.4));
+    block();
+    check (is (a, mid (a, 0.4)) && toldOf (a.id) == 0, "a controller, then the host's value in the block");
+    param (100, a.id, mid (a, 0.4));
+    controller (200, 127);
+    block();
+    check (is (a, a.max_value) && toldOf (a.id) == 1 && lastIsValue(), "the host's value, then a controller in the block");
+    controller (10, 0);
+    param (100, b.id, mid (b, 0.6));
+    block();
+    check (is (a, a.min_value) && toldOf (a.id) == 1 && lastIsValue(), "a controller, and the host's value of another parameter");
+
+    plug->stop_processing (plug);
+    plug->deactivate (plug);
+    plug->destroy (plug);
+    if (ok) std::printf ("ok    the host is not told an older panel or controller value over its own\n");
+    return ok;
+}
+
 bool testOnePlugin (const std::string& clapPath, const std::string& snapDir)
 {
     std::string baseName;
@@ -1144,7 +1285,8 @@ bool testOnePlugin (const std::string& clapPath, const std::string& snapDir)
     plug->stop_processing (plug);
     plug->deactivate (plug);
     plug->destroy (plug);
-    const bool reportsKept = testReportRetries (factory, desc->id);
+    const bool hostStands = testHostValueStands (factory, desc->id);
+    const bool reportsKept = testReportRetries (factory, desc->id) && hostStands;
     entry->deinit();
 
 #ifdef _WIN32
