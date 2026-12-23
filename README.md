@@ -33,7 +33,7 @@ Built for the Akai MPC Sample running [Melodee](https://github.com/keremimo/melo
 
 One punchy voice, triggered by MIDI notes (pads, keys, host sequencer) or its built-in Play trigger.
 
-Version 0.2.2. The custom screen uses `melodee.screen/1` on Melodee 0.7 and hdslaveOS based on it. Open Edit on the plug-in track or select PANEL on Stage.
+Version 0.2.3. The custom screen uses `melodee.screen/1` on Melodee 0.7 and hdslaveOS based on it. Open Edit on the plug-in track or select PANEL on Stage.
 
 In 0.2.2, a block that runs while a state or preset loads takes the whole load, settled, or none of it. On the MPC a
 preset picked while a track plays loads on the main thread as the audio thread runs blocks. Up to 0.2.1 the load asked
