@@ -4,10 +4,10 @@
 //   +----------------------------+  +------+------+------------+-------+-------+--------+--------+
 //   | MOONBASS            [PLAY] |  | KICK | TONE | METAL+KEYS | LFO 1 | LFO 2 | CV 1-2 | CV 3-4 | ENV |  the remote pages
 //   +----------------------------+  +--------------+--------------+--------------+
-//   |                            |  | K1 TUNE      | K2 PITCH     | K3 DECAY     |  the page's six encoders,
+//   |                            |  | TUNE         | PITCH        | DECAY        |  the page's six encoders,
 //   |  the globe: the MPC page's |  | +2.00 oct    | 50.0 Hz      | 373 ms       |  one card each: drag to set,
 //   |  moon and shockwave, each  |  +--------------+--------------+--------------+  tap a choice to step it
-//   |  pixel drawn 2 x 2. Tap it |  | K4 ...       | K5 ...       | K6 ...       |
+//   |  pixel drawn 2 x 2. Tap it |  | HARMONICS    | PULSE        | NOISE        |
 //   |  (or PLAY, or push the     |  +--------------+--------------+--------------+
 //   |  selector) to hear the kick|  | PITCH  0-100 ms     | AMP  0-400 ms       |  the patch's envelopes
 //   +----------------------------+  +---------------------+---------------------+
@@ -241,6 +241,7 @@ public:
     static Rect cardRect (int k) { return { 336 + (k % 3) * 150, 44 + (k / 3) * 84, 144, 78 }; }
     static constexpr int globeW = 164, globeH = 122; // the globe as the MPC page draws it; shown 2 x 2
     static constexpr int dragSlop = 12; // pixels a finger moves before a touch on a card becomes a drag
+    static constexpr int tapSlop = 25;  // the same on a choice, which a tap steps: the panel drifts that far under a tap
 
     // What a touch, the selector or a close asks of the plug-in. Rows are parameter rows (params.h).
     struct Input
@@ -250,7 +251,7 @@ public:
         float value = 0.0f;
         int end = -1;                 // the drag on this row is over: its gesture ends
         bool press = false;           // play the kick
-        bool pageChanged = false;     // the tab (and the encoders' page) changed
+        bool pageChosen = false;      // a tab tapped (the shown one too) or turned to: the encoders are asked to follow
     };
 
     Page()
@@ -326,7 +327,7 @@ public:
     {
         Input in;
         const int next = std::clamp (tab + std::clamp (delta, -(int) remotePageCount, (int) remotePageCount), 0, (int) remotePageCount - 1);
-        in.pageChanged = next != tab;
+        in.pageChosen = next != tab;
         tab = next;
         return in;
     }
@@ -348,7 +349,7 @@ public:
             for (int i = 0; i < (int) remotePageCount; ++i)
                 if (tabs[i].contains (x, y))
                 {
-                    in.pageChanged = tab != i;
+                    in.pageChosen = true; // whatever page the encoders were on
                     tab = i;
                     touching = Touching::other;
                     return true;
@@ -380,8 +381,8 @@ public:
         // A card: the first movement past the slop picks the axis (right or up raises the value); the drag keeps
         // its parameter until the finger lifts, wherever it goes.
         const Param& p = paramTable[touchRow];
-        const int dx = x - downX, dy = downY - y;
-        if (axis == 0 && std::max (std::abs (dx), std::abs (dy)) > dragSlop)
+        const int dx = x - downX, dy = downY - y, slop = p.kind == Kind::choice ? tapSlop : dragSlop;
+        if (axis == 0 && std::max (std::abs (dx), std::abs (dy)) > slop)
         {
             axis = std::abs (dx) > std::abs (dy) ? 1 : 2;
             dragging = true;
@@ -392,7 +393,7 @@ public:
             const int along = axis == 1 ? dx : dy;
             // Past the slop only, so the drag starts without a jump, and a finger back within the slop of where it
             // went down gives the value the drag started from.
-            const int travel = along > dragSlop ? along - dragSlop : along < -dragSlop ? along + dragSlop : 0;
+            const int travel = along > slop ? along - slop : along < -slop ? along + slop : 0;
             const float v = dragged (p, startValue, travel);
             if (v != dragValue) dragValue = v, in.row = touchRow, in.value = v;
         }

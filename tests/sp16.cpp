@@ -3,7 +3,7 @@
 // (writes inside it only, dirty rectangles that cover every changed pixel, a partial render equal to a whole one).
 // Captures of the page go to OUT_FOLDER as PNGs.
 //   page-test PLUGIN.clap OUT_FOLDER
-// The page's layout is part of what is tested: the six cards (K1-K3 over K4-K6) at x 336 + 150 k, y 44 + 84 row
+// The page's layout is part of what is tested: the six cards (the encoders' 1-3 over 4-6) at x 336 + 150 k, y 44 + 84 row
 // (144 x 78), the globe at 0, 41 (328 x 244), PLAY at 242, 6 (80 x 30), the tabs across 336-779 at y 4-35.
 #include "png.h"
 
@@ -476,7 +476,7 @@ void testDragBackToStart()
             return a.get (id);
         };
         CHECK (at (40) > v0);
-        for (const int up : { 12, 6, 1, 0, -1, -6, -12 })
+        for (const int up : { 12, 6, 1, 0, -1, -6, -12 }) // both within the slop, 12 pixels or a choice's 25
             CHECK (at (up) == v0);
         CHECK (at (-40) < v0);
         CHECK (at (0) == v0);
@@ -529,6 +529,65 @@ void testTapsAndMarks()
     const auto wrapped = a.drain();
     CHECK (a.get (range) == infoOf (a, range).min_value && balanced (wrapped));
     renderChecked (a, s, "taps");
+}
+
+// The panel drifts under a still finger. A tap on a choice that drifts up to 25 pixels, either way, still steps it; past
+// that it is a drag, which starts without a jump. On a single value the same drift is a drag from 12 pixels on.
+void testTapDrift()
+{
+    Instance a;
+    a.open();
+    a.toPage (3); // LFO 1: Wave (a choice of 16), Speed (continuous)
+    const clap_id wave = a.page (3)[0], speed = a.page (3)[1];
+    const auto drift = [&] (int card, int dx, int dy) {
+        const int x = cardX (card), y = cardY (card);
+        CHECK (a.touch (SIXTEEN_TOUCH_DOWN, x, y));
+        CHECK (a.touch (SIXTEEN_TOUCH_MOVE, x + dx / 2, y + dy / 2));
+        CHECK (a.touch (SIXTEEN_TOUCH_MOVE, x + dx, y + dy));
+        CHECK (a.touch (SIXTEEN_TOUCH_UP, x + dx, y + dy));
+        return a.drain();
+    };
+    struct { int dx, dy; } drifts[] = { { 13, 0 }, { 0, -20 }, { -25, 25 }, { 25, -25 } };
+    for (const auto d : drifts)
+    {
+        const double before = a.get (wave);
+        const auto told = drift (0, d.dx, d.dy);
+        CHECK (a.get (wave) == before + 1 && told.size() == 3 && balanced (told));
+    }
+    const double held = a.get (wave);
+    CHECK (drift (0, 0, -26).size() == 2 && a.get (wave) == held); // a drag, not yet a step long
+    CHECK (balanced (drift (0, 0, -37)) && a.get (wave) == held + 1);
+    const double s0 = a.get (speed);
+    CHECK (drift (1, 0, -12).empty() && a.get (speed) == s0);
+    CHECK (! drift (1, 0, -20).empty() && a.get (speed) > s0);
+}
+
+// A tap on a tab asks the host for its encoder page every time, the tab already shown included (the encoders may be on
+// another page); version 1 has no such call.
+void testTabsAsk()
+{
+    Instance a;
+    hostLog.suggested = CLAP_INVALID_ID;
+    a.open();
+    CHECK (hostLog.suggested == 0);
+    std::set<clap_id> seen;
+    for (int x = 340; x < 780; x += 20)
+        for (int again = 0; again < 2; ++again)
+        {
+            const int before = hostLog.suggestions;
+            hostLog.suggested = CLAP_INVALID_ID;
+            if (! a.touch (SIXTEEN_TOUCH_DOWN, x, 20)) continue; // between two tabs
+            a.touch (SIXTEEN_TOUCH_UP, x, 20);
+            CHECK (hostLog.suggestions == before + 1 && hostLog.suggested < a.remote->count (a.p));
+            seen.insert (hostLog.suggested);
+        }
+    CHECK (seen.size() == a.remote->count (a.p));
+    const int before = hostLog.suggestions;
+    a.close();
+    a.v1->on_open (a.p);
+    CHECK (a.v1->touch (a.p, SIXTEEN_TOUCH_V1_DOWN, 400, 20) && a.v1->touch (a.p, SIXTEEN_TOUCH_V1_UP, 400, 20));
+    CHECK (hostLog.suggestions == before);
+    a.v1->on_close (a.p);
 }
 
 // The moon, PLAY and the selector's push each play the kick at the next block, and tell the host nothing. A tap on
@@ -1123,6 +1182,8 @@ int main (int argc, char** argv)
     testDragEveryControl();
     testDragBackToStart();
     testTapsAndMarks();
+    testTapDrift();
+    testTabsAsk();
     testPlays();
     testCloseAndLoadMidDrag();
     testLongDragAndRefusals();

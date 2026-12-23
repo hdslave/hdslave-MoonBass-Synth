@@ -692,7 +692,7 @@ void apply16 (Plugin& p, const sp16::Page::Input& in, bool suggest)
     if (wake)
         wake16 (p);
     markDirty16 (p);
-    if (in.pageChanged && suggest && p.hostRemote != nullptr && p.hostRemote->suggest_page != nullptr)
+    if (in.pageChosen && suggest && p.hostRemote != nullptr && p.hostRemote->suggest_page != nullptr)
         p.hostRemote->suggest_page (p.host, p.page16.pageId());
 }
 
@@ -1212,7 +1212,7 @@ bool turn16 (const void* plugin, int32_t delta, bool v2)
         return false;
     const auto in = p->page16.turn (delta);
     apply16 (*p, in, v2);
-    return in.pageChanged;
+    return in.pageChosen;
 }
 
 bool push16 (const void* plugin, bool v2)
