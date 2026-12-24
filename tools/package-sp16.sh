@@ -1,6 +1,6 @@
 #!/bin/sh
-# The SP-16 stick ZIP: the unit build as Plugins/MoonBass.clap, and the SP-16 guide, its pictures and the licences in
-# PluginDocs/hdslave MoonBass-docs/. The sp16plugins packager checks the ARM ELF and the stick's layout.
+# The SP-16 release ZIP, whose contents are dragged into the stick's Plugins folder: the unit build as MoonBass.clap, and
+# the SP-16 guide, its pictures and the licences in MoonBass/docs/. The sp16plugins packager checks the ARM ELF.
 #   tools/package-sp16.sh <sp16plugins checkout> [<unit .clap> [<output.zip>]]
 # Without them: build/MoonBass-sp16.clap, into build/MoonBass-<version>-SP-16.zip.
 set -eu
@@ -12,10 +12,10 @@ repo=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 version=$(sed -n 's/^SP16_VERSION := //p' "$repo/Makefile")
 clap=${2:-$repo/build/MoonBass-sp16.clap}
 out=${3:-$repo/build/MoonBass-$version-SP-16.zip}
-case "$out" in
-    *.zip) ;;
-    *) echo "Output must have a .zip extension" >&2; exit 2 ;;
-esac
+if [ "$(basename -- "$out")" != "MoonBass-$version-SP-16.zip" ]; then
+    echo "Name the ZIP MoonBass-$version-SP-16.zip" >&2
+    exit 2
+fi
 guide=$repo/docs/control-guides/sp16
 LC_ALL=C grep -aFq "$version" "$clap" || { echo "$clap is not version $version: build it again" >&2; exit 1; }
 grep -Fq "$version" "$guide/README.md" || { echo "The SP-16 guide does not say $version" >&2; exit 1; }
@@ -38,4 +38,4 @@ if LC_ALL=C grep -aEq 'melodee\.screen|sample\.screen|pad_layout' "$stage/MoonBa
     echo "The SP-16 ZIP would carry another device's screen or text" >&2
     exit 1
 fi
-sh "$1/template/package.sh" --name "hdslave MoonBass" "$stage/MoonBass.clap" "$stage/docs" "$out"
+sh "$1/template/package.sh" "$stage/MoonBass.clap" "$stage/docs" "$out"

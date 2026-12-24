@@ -494,8 +494,8 @@ tools/package-sp16.sh ~/src/sp16plugins
 ```
 
 - `make sp16` builds `build/MoonBass-sp16.clap`: 32-bit ARM, `-O3 -march=armv7-a -mtune=cortex-a9 -mfpu=neon
-  -mfloat-abi=softfp`, needing only libc and libm (glibc 2.13 or older symbols). The ZIP puts it at
-  `Plugins/MoonBass.clap`, with the guide and licences in `PluginDocs/hdslave MoonBass-docs/`. It is written to
+  -mfloat-abi=softfp`, needing only libc and libm (glibc 2.13 or older symbols). The contents of the ZIP,
+  `MoonBass.clap` and the `MoonBass` folder with the guide and licences, are dragged into the stick's `Plugins` folder. It is written to
   `build/MoonBass-<version>-SP-16.zip`, and the script stops if the binary or the text names the MPC's screen.
 - `make sp16-preview` builds an arm64 Linux copy of the SP-16 edition for DriftOS's Mac preview,
   `build/preview/data/driftos/Plugins/MoonBass.clap`.

@@ -8,7 +8,7 @@ This guide is for **0.2.4-sp16.2**. The ENV tab follows CV 3-4. The plug-in has 
 
 ## Start playing
 
-1. Extract the SP-16 ZIP at the root of your USB stick. Keep `Plugins/MoonBass.clap` in place. The guide and licences live in `PluginDocs/hdslave MoonBass-docs/`. The presets are built in.
+1. Unzip the download on your computer. On the USB stick you start DriftOS from, open the `Plugins` folder (make it at the root of the stick if there is none) and drag `MoonBass.clap` and the `MoonBass` folder into it. If the computer asks, replace the older copies of these two. This guide and the licences are in `MoonBass/docs/`. The older `PluginDocs/hdslave MoonBass-docs/` can be deleted. The presets are built in.
 2. In DriftOS, open **TRACK MENU** on an unused track. Set **TRACK TYPE** to **PLUGIN**, choose **SELECT PLUGIN → hdslave MoonBass**, then tap **OPEN UI**. Use the host's preset controls to change presets.
 3. Tap the moon or **PLAY**, or press the selector, to hear the kick. Drag **Pitch** up or down to tune it, then **Decay** to lengthen or shorten its tail.
 4. New instances start with **Key Range** at **All Keys**, so a DriftOS pad (MIDI key 60) plays the kick as set. Presets and saved projects keep their own Key Range: see [Which key plays the kick](#which-key-plays-the-kick).
