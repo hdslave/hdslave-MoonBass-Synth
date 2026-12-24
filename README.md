@@ -1,6 +1,6 @@
 # hdslave MoonBass
 
-**Downloads** · [SP-16 0.2.3-sp16.1](https://github.com/hdslave/hdslave-MoonBass-Synth/releases/download/sp16-v0.2.3-sp16.1/MoonBass-0.2.3-sp16.1-SP-16.zip) · [MPC Sample 0.2.3](https://github.com/hdslave/hdslave-MoonBass-Synth/releases/download/v0.2.3/hdslave-MoonBass-MPC-Sample-v0.2.3.zip)
+**Downloads** · [SP-16 0.2.3-sp16.1](https://github.com/hdslave/hdslave-MoonBass-Synth/releases/download/sp16-v0.2.3-sp16.1/MoonBass-0.2.3-sp16.1-SP-16.zip) · [MPC Sample 0.2.4](https://github.com/hdslave/hdslave-MoonBass-Synth/releases/download/v0.2.4/hdslave-MoonBass-MPC-Sample-v0.2.4.zip)
 
 **Current release 0.2.3** with SP-16 build 0.2.3-sp16.1. Sweep, Pitch Hold and Amp Hold shape the kick independently. Plateau, Thud and Tide demonstrate the new envelopes.
 
